@@ -47,3 +47,10 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+#all data files
+data/
+output/
+*.rds
+*.parquet
+*.csv
