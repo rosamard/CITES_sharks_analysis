@@ -1,0 +1,223 @@
+---
+title: "02_gam_data"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries}
+library(tidyverse)
+library(mgcv)
+library(gratia)
+library(janitor)
+library(here)
+library(countrycode)
+library(ggpubr)
+library(modelbased)
+library(RColorBrewer)
+library(lmtest)
+library(MuMIn)
+library(viridis)
+library(ggridges)
+library(rlang)
+library(corrplot)
+```            
+
+
+```{r load_data}
+
+(trade <- read_rds(here("output", "trade_CITES_v2_april2026.rds")) |>
+   mutate(live_weight_t = as.numeric(total_lwe),
+          earliest_entry = as.numeric(earliest_entry),
+          source_country_iso3c_entry = as.numeric(source_country_entry),
+          red_list_category = as.factor(red_list_category),
+          earliest_entry = case_when(sciname == "raja" ~ NA,
+                                     sciname == "mobula" ~ 2013,
+                                     sciname == "mobula birostris" ~ 2013,
+                                     sciname == "mobula mobular" ~ 2013,
+                                     sciname == "lamna nasus" &
+                                       source_country_iso3c %in% c("FRA", "DNK",
+                                                                   "CYP", "GRC",
+                                                                   "PRT", "POL",
+                                                                   "ESP", "SWE",
+                                                                   "SVN", "FIN",
+                                                                   "LTU", "BEL",
+                                                                   "MLT", "ITA",
+                                                                   "NLD", "GBR",
+                                                                   "EST", "DEU",
+                                                                   "LVA", "IRL")
+                                     ~ 2012,
+                                     sciname == "lamna nasus" ~ 2013,
+                                     sciname == "sphyrna lewini" &
+                                       source_country_iso3c == "CRI" ~ 2012,
+                                     sciname == "sphyrna lewini" ~ 2013,
+                                     TRUE ~ earliest_entry)))
+
+head(trade)
+
+#(reservations_raw <-
+#   read_rds(here("output", "cites_reservations_elasmobranchii.rds")) |>
+#   mutate(RESERVATION = as.numeric(RESERVATION),
+#          RESERVATION_WITHDRAWAL = as.numeric(RESERVATION_WITHDRAWAL)))
+#some reservations are wrong, manually checking wiht CITES checklist
+#write_csv(reservations, here("output", "cites_reservations_elasmobranchii_check.csv"))
+
+reservations <- read_csv(here("output", "cites_reservations_elasmobranchii_check.csv")) |>
+  mutate(RESERVATION = as.numeric(RESERVATION),
+         RESERVATION_WITHDRAWAL = as.numeric(RESERVATION_WITHDRAWAL))
+
+(total_reservations <- read_rds(here("output", "cites_reservations_countries.rds")))
+
+reservations |> group_by(sciname, iso3c) |> filter(n() > 1) #all good now
+reservations |> distinct(RESERVATION_WITHDRAWAL)
+names(reservations)
+
+total_exps <- read_rds(here("output", "total_exports_sharks_by_country_year_v2.rds")) # nolint
+
+#production totals per country and year to use for the GAM dfs
+prod_totals_v2 <- read_rds(here("output", "prod_chondri_totals_ARTIS_v2april2026.rds")) # nolint
+
+#function to clean and prepare data for GAMS
+source(here("scripts", "prepare_gam_data.R"))
+```
+
+The code below constructs a dataframe to use for GAM models in trade
+
+RQ = can we distinguish a difference in shark trade over time due to CITES?
+
+The breakpoints would be coded = s(annual_trade, by = as.numeric(listed == 1)) + s(annual_trade, by = as.numeric(listed == 0)) compared to a GAM without dummy coding where s(annual_trade).
+
+Notes:
+
+- we are looking at year and whether or not CITES changes the trade, so it would be s(year, by = as.numeric(listed == 1)) and listed ==0 to see if there are breakpoints. Here we could have year as a continues variable = years to and from listing on CITES
+
+- We also want to see if there are lags in implementation, so:
+
+        - sp_lisitng_year by as above, or NAs for trade before listing, which might cause problems. Check
+
+        - source_listed_year same as sp listedyear
+
+- the decrease in s(year, listed == 1) should be steeper if they have been a CITES member or listed on CITES for longer, so:
+
+        - s(year, by = as.numeric(listed ==0)) + s(year, years in CITES, by = listed ==1))
+
+        - the smooth would represent the effect of listing on trade by year AND the effect of time since the sp was listed on CITEs or the country becomes a member.
+
+- The total number of sharks exported by a country would be an offset (species X traded in a year / total sharks traded that year).
+
+So our gam_df would have:
+
+- amount traded of a sp in a year being the response variable
+
+- year as a continuous variable for year - year of lisitng or agreement
+
+- listed as a logical variable (0 for not protected, 1 for protected)
+
+- number of reservations
+
+- time since CITES for species and for country
+
+- offset = total volume of shark traded from that country that year
+
+- listed == 1 / 0
+
+        - when a species is never listed; listed == 0
+
+        - listed == 1
+
+            - Species already listed
+
+- Signatories
+
+    - Exported by a signatory == 1
+
+    - Exported by no signatory == 0
+
+- Protected
+
+    - listed * signatories ==
+
+        - 0 for non protected
+
+        - 1 for protected
+
+```{r gam_data}
+gam_trade <- prepare_gam_data(
+  df                = trade,
+  total_reservations = total_reservations,
+  production_totals = prod_totals_v2,
+  export_totals     = total_exps,
+  country_col       = sym("source_country_iso3c"),
+  sciname_col       = sym("sciname"),
+  year_col          = sym("year"),
+  weight_col        = sym("live_weight_t"),
+  taxa_entry_col    = "earliest_entry",
+  source_entry_col  = "source_country_iso3c_entry",
+  iucn_stats_col    = "red_list_category"
+)
+gam_trade |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+gam_trade |> filter(listed == 0, grepl("lamna", sciname), year_entry > 0) #reservations and listed look correct
+
+gam_trade |>
+  filter(listed == 0, year_entry > 0) |>
+  distinct(source_country_iso3c, sciname, year)
+gam_trade |>
+  filter(has_reservation == TRUE) |>
+  distinct(source_country_iso3c, sciname, year, year_entry) |>
+  arrange(sciname, source_country_iso3c, year) |>
+  print(n = Inf)
+
+#source_country_iso3c sciname             year year_entry
+#   <chr>                <chr>              <dbl>      <dbl>
+# 1 IDN                  carcharhinidae      2023          0
+# 2 NOR                  cetorhinus maximus  2001          1
+# 3 NOR                  cetorhinus maximus  2002          2
+# 4 NOR                  cetorhinus maximus  2003          3
+# 5 CAN                  isurus oxyrinchus   2019          0
+# 6 JPN                  isurus oxyrinchus   2019          0
+# 7 JPN                  isurus oxyrinchus   2020          1
+# 8 JPN                  isurus oxyrinchus   2021          2
+# 9 JPN                  isurus oxyrinchus   2022          3
+#10 NAM                  isurus oxyrinchus   2020          1
+#11 NAM                  isurus oxyrinchus   2021          2
+#12 NAM                  isurus oxyrinchus   2022          3
+#13 NAM                  isurus oxyrinchus   2023          4
+#14 TZA                  isurus oxyrinchus   2019          0
+#15 ZAF                  isurus oxyrinchus   2019          0
+#16 ZAF                  isurus oxyrinchus   2020          1
+#17 ZAF                  isurus oxyrinchus   2021          2
+#18 ZAF                  isurus oxyrinchus   2022          3
+#19 ZAF                  isurus oxyrinchus   2023          4
+#20 CAN                  lamna nasus         2013          0
+#21 CAN                  lamna nasus         2014          1
+#22 CAN                  lamna nasus         2015          2
+#23 DNK                  lamna nasus         2013          1
+#24 DNK                  lamna nasus         2014          2
+#25 DNK                  lamna nasus         2015          3
+#26 DNK                  lamna nasus         2016          4
+#27 DNK                  lamna nasus         2021          9
+#28 ISL                  lamna nasus         2016          3
+#29 ISL                  lamna nasus         2019          6
+#30 ISL                  lamna nasus         2020          7
+#31 ISL                  lamna nasus         2021          8
+#32 ISL                  lamna nasus         2023         10
+#33 JPN                  lamna nasus         2015          2
+#34 JPN                  lamna nasus         2016          3
+#35 JPN                  lamna nasus         2017          4
+#36 IDN                  prionace glauca     2023          0
+#37 JPN                  prionace glauca     2023          0
+
+gam_trade |>
+  filter(has_reservation == TRUE) |>
+  distinct(source_country_iso3c, sciname, year, year_entry) |>
+  filter(year_entry > 3) |>
+  arrange(sciname, source_country_iso3c, year) |>
+  print(n = Inf)
+
+write_rds(gam_trade, here("output", "gam_trade_v2.rds"))
+
+```

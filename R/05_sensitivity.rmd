@@ -1,0 +1,514 @@
+---
+title: "06_sensitivity_analyses"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries}
+library(tidyverse)
+library(mgcv)
+library(gratia)
+library(janitor)
+library(here)
+library(countrycode)
+library(ggpubr)
+library(modelbased)
+library(RColorBrewer)
+library(lmtest)
+library(MuMIn)
+library(viridis)
+library(ggridges)
+library(corrplot)
+library(tidyverse)
+library(janitor)
+library(here)
+library(countrycode)
+library(ggpubr)
+library(viridis)
+library(rredlist)
+```
+
+Code to perform sensitivity aanlyses on truncated data
+```{r, echo=FALSE}
+#import trade data - this data has already been filtered to keep only elasmobranchii 
+
+(trade <- read_rds(here("output",
+                        "chondri_trade_ARTIS_v2_april2026.rds")))
+
+(cites_dat <- read_rds(here("output",
+                            "cites_listings_history_elasmobranchii.rds")) |>
+                            filter(all_scinames != "raja")) #filter out Raja genus
+(cites_countries <- read_rds(here("output", "cites_countries_history.rds")))
+(total_reservations <- read_rds(here("output", "cites_reservations_countries.rds")))
+(reservations_elas<- read_rds(here("output", "cites_reservations_elasmobranchii.rds")))
+#production totals per country and year to use for the GAM dfs
+prod_totals_v2 <- read_rds(here("output", "prod_chondri_totals_ARTIS_v2april2026.rds")) # nolint
+
+
+#filter out sciname and source country with less than 3 transactions per year
+trunc_trade <- trade |>
+  group_by(sciname, year, source_country_iso3c) |>
+  mutate(n = n()) |>
+  filter(n >= 3) |>
+  select(-n)
+
+#total exports of sharks as offset
+total_exps <- trunc_trade |>
+  group_by(source_country_iso3c, year) |>
+  reframe(total_exp = sum(live_weight_t))
+
+
+#for trade, keep first step of export
+(source <- trunc_trade |>
+   filter(source_country_iso3c != exporter_iso3c) |>
+   select(- importer_iso3c) |>
+   rename(importer_iso3c = exporter_iso3c))
+
+(exporter <- trunc_trade |>
+   filter(source_country_iso3c == exporter_iso3c) |>
+   select(-exporter_iso3c))
+
+trade <- rbind(source, exporter)
+head(trade)
+trade |> filter(importer_iso3c == "NEI") #filter NEI out
+
+## helpers
+add_country_entry <- function(df, iso_col) {
+  df |>
+    left_join(
+      cites_countries |> select(country_iso3c, entry),
+      by = setNames("country_iso3c", iso_col),
+      relationship = "many-to-many"
+    ) |>
+    rename("{iso_col}_entry" := entry) #|>            # tidy renaming
+}
+
+add_reservations <- function(df, iso_col) {
+  df |>
+    left_join(
+      reservations,
+      by = setNames("iso3c", iso_col),
+      relationship = "many-to-many"
+    )
+}
+
+trade_b <- rbind(source, exporter) |>
+  group_by(source_country_iso3c, importer_iso3c, hs6, dom_source, sciname, habitat, method, hs_version, year, genus, family, isscaap) |>
+  reframe(total_lwe = sum(live_weight_t))
+#grouping since some transactions between countries happened more than once a year and gave me duplicates later
+
+trade_b |>
+  group_by_all() |>
+  filter(n() > 1)
+#no duplicates
+
+head(trade)
+trade |> filter(importer_iso3c == "NEI") #filter NEI out
+trade |> filter(source_country_iso3c == "NEI") #filter NEI out
+
+cites_dat_clean <- cites_dat |>
+  unique() |>
+  filter(entry < 2020)
+
+cites_dat_clean |> filter(all_scinames == "raja")
+cites_dat |> filter(grepl("raja ", all_scinames))
+#raja included only as genus name in species, not genus alone
+
+#no duplicated rows
+cites_dat |> group_by_all() |> filter(n() > 1)
+
+trade_b |> filter(sciname %in% cites_dat_clean$all_scinames) |> ungroup() |> distinct(sciname)
+#there are 22 species that are traded and have been listed under CITES
+
+
+#join trade data
+join_trade <-  trade_b |>
+  filter(source_country_iso3c != "NEI", importer_iso3c != "NEI") |>
+  ## ---- species-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry) |> unique(),
+    by = c("sciname" = "all_scinames"),
+    relationship = "many-to-many"
+  ) |>
+  ## ---- genus-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry) |> unique(),
+    by = c("genus" = "all_scinames"),
+    relationship = "many-to-many",
+    suffix = c("", "_genus")
+  ) |>
+  ## ---- family-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry),
+    by = c("family" = "all_scinames"),
+    relationship = "many-to-many",
+    suffix = c("", "_family")
+  ) |>
+  mutate(entry_genus = case_when(sciname %in% c("raja brachyura", "raja clavata",
+                       "raja montagui", "raja undulata", "raja microocellata",
+                       "raja miraletus", "raja asterias") ~ NA,
+                       TRUE ~ entry_genus)) |>
+  distinct() |>
+  group_by(sciname, source_country_iso3c, year) |>
+  filter(n() > 3) |>
+  ungroup()
+
+# check if there are duplicated rows
+join_trade |>
+  group_by_all() |>
+  filter(n() > 1) |>
+  ungroup()
+
+#no duplicated rows but duplicated entries
+join_trade |>
+  filter(grepl("raja ", sciname), !is.na(entry_genus)) |>
+  distinct(sciname, entry_genus)
+
+join_trade_b <- join_trade |>
+#View(join_trade |> filter(!is.na(entry)) |> group_by(sciname, entry) |> filter(n() >1) |> distinct(sciname, entry) |> arrange(sciname))
+  #three sp - c. longimanus, c. carcharias and
+  #c. maximus were listed at different times
+  mutate(entry = case_when(sciname == "carcharhinus longimanus" ~ "2015",
+                           sciname == "carcharodon carcharias" &
+                             source_country_iso3c != "AUS" ~ "2001",
+                           sciname == "cetorhinus maximus" &
+                             source_country_iso3c != "GBR" ~ "2000",
+                          sciname == "sphyrna lewini" &
+                            source_country_iso3c == "CRI" ~ "2013",
+                          sciname == "sphyrna mokarran" ~ "2014",
+                          sciname == "sphyrna zygaena" ~ "2014",
+                           TRUE ~ entry)) |>
+  #correct the entry dates for these species
+  mutate(
+    earliest_entry = pmin(
+      entry,
+      entry_genus,
+      entry_family,
+      na.rm = TRUE
+    )
+  ) |> select(-entry) |>
+  ## filter out ornamental and flour unfit for human consumption
+  filter(!grepl("3011|2301", hs6)) |>
+  distinct()
+
+join_trade_b |>
+  group_by_all() |>
+  filter(n() > 1) |>
+  ungroup()
+
+join_trade_c <- join_trade_b |>
+  left_join(
+    cites_countries |> select(country_iso3c, entry) |> distinct(),
+    by = c("source_country_iso3c" = "country_iso3c")
+  ) |>
+  rename(source_country_entry = entry) |>
+  left_join(total_reservations,
+    by = c("source_country_iso3c" = "iso3c"), relationship = "many-to-many") |>
+  left_join(reservations_elas |> select(-grouped_sciname),
+    by = c("source_country_iso3c" = "iso3c", "sciname"), relationship = "many-to-many")
+
+join_trade_d <- join_trade_c |>
+  group_by(source_country_iso3c, importer_iso3c, hs6, dom_source, sciname,
+           habitat, method, hs_version, year, genus, family, isscaap,
+           total_lwe, earliest_entry, source_country_entry, reservations) |>
+  summarise(
+    has_reservation = any(
+      !is.na(RESERVATION) &
+       as.integer(RESERVATION) <= year &
+      (is.na(RESERVATION_WITHDRAWAL) |
+       as.integer(RESERVATION_WITHDRAWAL) >= year)
+    ),
+    .groups = "drop"
+  )
+
+join_trade_d |> filter(!is.na(reservations), has_reservation != "FALSE") |> select(source_country_iso3c, sciname, reservations, has_reservation, year) |> distinct()
+
+join_trade_d |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+```
+
+```{r}
+#include IUCN red list status
+source("scripts/get_iucn_history_new.R")
+key <- read_lines(here("data", "key.txt"))
+library(rredlist)
+
+unique_species <- join_trade_d %>%
+  distinct(sciname) %>%
+  filter(str_count(sciname, "\\S+") >= 2) %>%
+  mutate(history = map(sciname, get_iucn_history, key = key)) %>%
+  unnest(history)
+
+unique_species_clean <- unique_species |>
+  mutate(year_published = as.integer(year_published),
+         red_list_category = case_when(
+           sciname == "dalatias licha" & year_published == 1996 ~ "NT",
+           sciname == "cephaloscyllium isabella" ~ "LC", #in IUCN as Cephaloscyllium isabellum
+           sciname == "leucoraja erinaceus" ~ "EN", #in IUCN as leucoraja erinacea
+           sciname == "centrophorus lusitanicus" ~ "EN", #centrophorus granulosus in IUCN
+           TRUE ~ red_list_category
+         ),
+         year_published = case_when(
+          sciname == "cephaloscyllium isabella" ~ 2020, #in IUCN as Cephaloscyllium isabellum
+           sciname == "leucoraja erinaceus" ~ 2020, #in IUCN as leucoraja erinacea
+           #in 2009 as NT
+           sciname == "centrophorus lusitanicus" ~ 2020, #centrophorus granulosus in IUCN
+           TRUE ~ year_published)) |>
+  add_row(sciname = "leucoraja erinaceus", red_list_category = "NT", year_published = 2009) 
+
+unique_species |> distinct(red_list_category)
+unique_species_clean |> filter(is.na(red_list_category))
+
+# All possible combinations of years
+years <- tibble(year = sort(unique(join_trade$year)))
+
+# For each species, assign category valid for each trade year
+iucn_time_aligned <- unique_species |>
+  select(- scientific_name) |>
+  group_by(sciname) |>
+  arrange(year_published) |>
+  tidyr::complete(year_published = years$year) |>   # create full year sequence
+  tidyr::fill(red_list_category, .direction = "down") |> # fill forward
+  #the status for the years after listing are filled with the same category
+  ungroup() |>
+  mutate(red_list_category = case_when(sciname == "dalatias licha" & year_published == 1996 ~ "VU",
+                                  TRUE ~ red_list_category)) |>
+  unique()
+
+iucn_time_aligned |> distinct(red_list_category)
+
+iucn_time_aligned |> group_by(sciname, year_published) |> filter(n() >1)
+#no duplicates
+
+join_trade_d |>
+  group_by(year, source_country_iso3c, sciname) |>
+  summarise(n_reservation_vals = n_distinct(has_reservation), .groups = "drop") |>
+  filter(n_reservation_vals > 1)
+# sanity check to see if in the aggregation first(listed) and first(has_reservation)
+#assume these don't vary within a (year, country, sciname) group.
+# should be true given how join_trade_c was built
+#all good
+join_trade_iucn <- join_trade_d |>
+  left_join(iucn_time_aligned, by = c("sciname", "year" = "year_published"))
+
+join_trade_iucn |> group_by_all() |> filter(n() > 1)
+```
+
+
+```{r}
+
+(trade <- join_trade_iucn |>
+   mutate(live_weight_t = as.numeric(total_lwe),
+          earliest_entry = as.numeric(earliest_entry),
+          source_country_iso3c_entry = as.numeric(source_country_entry),
+          red_list_category = as.factor(red_list_category)))
+
+#function to clean and prepare data for GAMS
+source(here("scripts", "prepare_gam_data.R"))
+
+gam_truncated <- prepare_gam_data(
+  df                = trade,
+  total_reservations = total_reservations,
+  production_totals = prod_totals_v2,
+  export_totals     = total_exps,
+  country_col       = sym("source_country_iso3c"),
+  sciname_col       = sym("sciname"),
+  year_col          = sym("year"),
+  weight_col        = sym("live_weight_t"),
+  taxa_entry_col    = "earliest_entry",
+  source_entry_col  = "source_country_iso3c_entry",
+  iucn_stats_col    = "red_list_category"
+)
+
+gam_truncated |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+gam_truncated |> filter(listed == 0, grepl("lamna", sciname), year_entry > 0) #reservations and listed look correct
+
+#write_rds(gam_truncated, here("output", "gam_trade_truncated.rds"))
+```
+
+```{r, run runcated gam}
+# Filter and prep
+(gam_df_CITES <- gam_truncated |>
+   filter(CITES == "Yes") |>
+   mutate(across(c(listed, member, source_country_iso3c, sciname, iucn_status),
+                 as.factor)))
+
+#several countries have only one data point either before or after, remove
+iso3 <- gam_df_CITES |>
+  group_by(source_country_iso3c) |>
+  count(source_country_iso3c) |>
+  filter(n > 1) #filter countries with a single export transaction
+
+gam_df_CITESb <- gam_df_CITES |>
+  filter(source_country_iso3c %in% iso3$source_country_iso3c) |>
+  mutate(iucn_status =
+           case_when(is.na(iucn_status) ~ "NL",
+                     iucn_status == "LR/nt" ~ "NT",
+                     iucn_status == "LR/lc" ~ "LC",
+                     iucn_status == "LR/cd" ~ "CD",
+                     TRUE ~ iucn_status))
+
+gam_df_CITES2 <- gam_df_CITESb
+
+gam_df_CITES2$iucn_status <- relevel(factor(gam_df_CITES2$iucn_status, ordered = FALSE), ref = "NL")
+
+gam_df_CITES2 |> distinct(sciname)
+#23 species
+gam_df_CITES2 |> distinct(source_country_iso3c)
+#46 countries
+
+best_model_truncated <- gam(
+  annual_sp ~ iucn_status + member + prod_total + reservations +
+    s(year_entry, by = listed) + s(year) + offset(log(total_exp)) +
+    1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2,
+  method = "ML",
+  na.action = na.fail
+)
+
+draw(best_model_truncated, residuals = TRUE)
+
+
+#best_model_trunc <- best_model
+
+summary(best_model)
+AIC(best_model_truncated)
+
+#18345.33
+
+#Predicted values with confidence intervals
+pred_df_trunc <- gam_df_CITES2 |>
+  mutate(
+    predicted = predict(best_model_truncated, newdata = gam_df_CITES2, type = "response"),
+    se_fit = predict(best_model_truncated, newdata = gam_df_CITES2, se.fit = TRUE)$se.fit,
+    lower_ci = predicted - 1.96 * se_fit,
+    upper_ci = predicted + 1.96 * se_fit,
+    residuals = residuals(best_model_truncated, type = "deviance")
+  )
+
+```
+
+
+```{r, coeff}
+
+#library(gratia)
+(smooth_trunc <- smooth_estimates(best_model_truncated))
+smooths_trade <- read_rds(here("output/artis_v2", "smooths_a_trade_v2.rds"))
+# overlay for smooth, e.g. year
+sm_full_0  <- smooths_trade |>
+  filter(grepl("listed0", .smooth))
+sm_full_1  <- smooths_trade |>
+  filter(grepl("listed1", .smooth))
+sm_full_year <- smooths_trade |>
+  filter(grepl("year)", .smooth))
+sm_trunc_0 <- smooth_estimates(best_model_truncated, select = "s(year_entry):listed0")
+sm_trunc_1 <- smooth_estimates(best_model_truncated, select = "s(year_entry):listed1")
+sm_trunc_year <- smooth_estimates(best_model_truncated, select = "s(year)")
+
+mod_comparison <- bind_rows(
+  sm_full_0  |> mutate(model = "Full",       listed = "Before CITES"),
+  sm_full_1  |> mutate(model = "Full",       listed = "After CITES"),
+  sm_trunc_0 |> mutate(model = "Truncated",  listed = "Before CITES"),
+  sm_trunc_1 |> mutate(model = "Truncated",  listed = "After CITES")
+) |>
+  mutate(
+    lower = .estimate - 1.96 * .se,
+    upper = .estimate + 1.96 * .se
+  ) |>
+  ggplot(aes(x = year_entry, y = .estimate, colour = model, fill = model)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2, colour = NA) +
+  geom_line() +
+  facet_wrap(~ listed) +
+  labs(x = "Year", y = "Smooth estimate", colour = "Model", fill = "Model") +
+  theme_minimal() +
+  theme(axis.title = element_text(size = 16),
+        axis.text = element_text(size = 16),
+        strip.text = element_text(size = 16),
+        legend.text = element_text(size = 16))
+
+#ggsave(here("output", "02_sup_figures/ARTIS_V2", "sup_fig9_model_comparison_smooths.pdf"), width = 10, height = 6, dpi = 600)
+
+
+mod_year <- bind_rows(
+  sm_full_year  |> mutate(model = "Full"),
+  sm_trunc_year |> mutate(model = "Truncated")) |>
+  mutate(
+    lower = .estimate - 1.96 * .se,
+    upper = .estimate + 1.96 * .se) |>
+  ggplot(aes(x = year, y = .estimate, colour = model, fill = model)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2, colour = NA) +
+  geom_line() +
+  #facet_wrap(~ listed) +
+  labs(x = "Year", y = "Smooth estimate", colour = "Model", fill = "Model") +
+  theme_minimal() +
+  theme(axis.title = element_text(size = 16),
+        axis.text = element_text(size = 16),
+        strip.text = element_text(size = 16),
+        legend.text = element_text(size = 16))
+#ggsave(here("output", "02_sup_figures/ARTIS_V2", "sup_fig10_model_comparison_smooths_year.pdf"), width = 12, height = 6, dpi = 600)
+
+
+# Extract smooth terms or parametric coefficients
+summary(best_model_a)
+summary(best_model_truncated)
+
+#Parametric coefficients:
+#                Estimate Std. Error t value Pr(>|t|)    
+#(Intercept)   -1.801e+00  4.328e-01  -4.161 3.35e-05 ***
+#iucn_statusCR -3.307e-01  4.451e-01  -0.743  0.45761    
+#iucn_statusDD -2.767e+00  3.240e-01  -8.542  < 2e-16 ***
+#iucn_statusEN -7.167e-01  2.452e-01  -2.923  0.00352 ** 
+#iucn_statusLC  1.798e+00  3.549e-01   5.066 4.56e-07 ***
+#iucn_statusNT  6.537e-02  1.769e-01   0.370  0.71175    
+#iucn_statusVU -1.497e-01  1.558e-01  -0.961  0.33673    
+#member1       -5.364e-01  4.177e-01  -1.284  0.19929    
+#prod_total    -1.967e-05  2.077e-06  -9.474  < 2e-16 ***
+#reservations   6.023e-02  1.167e-02   5.160 2.79e-07 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#Approximate significance of smooth terms:
+#                        edf Ref.df     F p-value    
+#s(year_entry):listed0 1.000  1.000 35.53  <2e-16 ***
+#s(year_entry):listed1 4.028  4.619 14.38  <2e-16 ***
+#s(year)               4.580  5.685 15.98  <2e-16 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#R-sq.(adj) =  -0.788   Deviance explained = 18.7%
+#-ML = 9169.6  Scale est. = 4.0104    n = 1577
+
+# For parametric terms, compare coefficient tables side by side
+coef_full <-read_csv(here("output", "03_tables", "sup_table5_parametric_summary_offset_artis_v2.csv"))
+
+#coef_full  <- as.data.frame(summary(coef_full))
+coef_trunc <- as.data.frame(summary(best_model_truncated)$p.table)
+
+coef_compare <- bind_rows(
+  coef_full |> mutate(model = "Full"),
+  coef_trunc |> rownames_to_column("term") |> mutate(model = "Truncated (≥3 transactions)")
+)
+
+ggplot(coef_compare, aes(x = Estimate, y = term, colour = model)) +
+  geom_point(position = position_dodge(0.5)) +
+  geom_errorbarh(aes(
+    xmin = Estimate - 1.96 * `Std. Error`,
+    xmax = Estimate + 1.96 * `Std. Error`
+  ), height = 0.2, position = position_dodge(0.5)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme_minimal() + 
+  theme(axis.text = element_text(size = 16),
+        axis.title = element_text(size = 16),
+        legend.text = element_text(size = 16))
+
+#ggsave(here("output", "02_sup_figures/ARTIS_V2", "sup_fig10_model_comparison_coefficients.pdf"),
+# width = 10, height = 8, dpi = 600)
+
+```

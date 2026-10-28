@@ -1,0 +1,2039 @@
+---
+title: "04_figures"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+This script generates figures for the paper
+
+```{r, include=FALSE}
+library(ggplot2)
+library(tidyverse)
+library(patchwork)
+library(here)
+library(gratia)
+library(ggrepel)
+library(viridis)
+library(countrycode)
+library(WDI)
+library(ggpubr)
+```
+
+```{r theme setup}
+my_palette = viridis(n = 9, option = "G")
+plasma_palette = viridis(n = 9, option = "plasma")
+
+trend_colors <- c(
+  trade = my_palette[8],       # soft turquoise
+  production = my_palette[5],  # mid blue
+  consumption = my_palette[3]  # deeper indigo
+)
+fill_colors <- trend_colors
+source(here("scripts", "theme_mypaper.R"))
+
+```
+
+Figure 4. (Methods) Production and trade of shark, rays and chimaeras through time. 
+```{r, figure1}
+
+trade <- read_rds(here("output", "gam_trade_v2.rds"))
+
+trade |> filter(year %in% c(2012, 2023)) |>
+  group_by(year) |>
+  reframe(total = sum(annual_sp)) #|>
+  #arrange(desc(total))
+
+#   year   total
+#   <dbl>   <dbl>
+#1  2012 279120.
+#2  2023 176787.
+head(trade)
+names(trade)
+
+(fig1 <- ggplot() +
+   geom_line(data = trade |>
+               filter(CITES == "No") |>
+               group_by(year) |>
+               reframe(total = sum(annual_sp)),
+             aes(x = year, y = total / 1000, color = "trade"),
+             linewidth = 2) +
+   geom_line(data = trade |>
+               filter(CITES == "Yes") |>
+               group_by(year) |>
+               reframe(total = sum(annual_sp)),
+             aes(x = year, y = total / 1000, color = "trade"),
+             linetype = "dashed", linewidth = 2) +
+   scale_color_manual(values = fill_colors, name = "Model") +
+   theme_pubclean() +
+   theme(axis.text = element_text(size = 12),
+         axis.title = element_text(size = 18),
+         legend.position = "right",
+         legend.text = element_text(size = 14),
+         legend.title = element_text(size = 16)) +
+   xlab("Year") +
+   ylab("Total exports (1000s tonnes)"))
+
+ggsave(plot = fig1, here("output", "01_figures/artis_v2", "fig1_trade_time.pdf"),
+       width = 14, height = 11, units = "in", dpi = 600)
+
+```
+
+```{r, gam data}
+#load results of GAM models
+
+##trade
+#smooths_trade <- read_rds(here("output/artis_v2", "smooths_trade.rds"))
+smooths_trade2 <- read_rds(here("output/artis_v2", "smooths_a_trade_v2.rds"))
+smooth_trade_1 <- read_rds(here("output/artis_v2", "smooths_a_trade_v2.rds")) |>
+  filter(grepl("listed0", .smooth))
+smooth_trade_12 <- read_rds(here("output/artis_v2", "smooths_b_trade_v2.rds")) |>
+  filter(grepl("listed0", .smooth))
+smooth_trade_2 <- read_rds(here("output/artis_v2", "smooths_a_trade_v2.rds")) |>
+  filter(grepl("listed1", .smooth))
+smooth_trade_22 <- read_rds(here("output/artis_v2", "smooths_b_trade_v2.rds")) |>
+  filter(grepl("listed1", .smooth))
+year_trade <- read_rds(here("output/artis_v2", "smooths_a_trade_v2.rds")) |>
+  filter(grepl("year)", .smooth))
+year_trade2 <- read_rds(here("output/artis_v2", "smooths_b_trade_v2.rds")) |>
+  filter(grepl("year)", .smooth))
+(trade_residuals <- read_rds(here("output/artis_v2", "pred_a_df_trade_v2.rds")))
+(trade_residuals2 <- read_rds(here("output/artis_v2", "pred_b_df_trade_v2.rds")))
+
+
+# Add model source column
+trade_residuals$model <- "Trade"
+
+# Combine into one dataframe
+resid_all <- trade_residuals
+```
+
+This code creates the graphs representing results from GAM models for trade data.
+
+```{r, fig1 gamplot}
+custom_colors <- viridis(n = 4, option = "viridis")[c(3,1)]
+
+# Top panel: GAM smooths for both listed groups
+(trend_plot <- ggplot() +
+   #Trade
+   ##pre-CITES
+   geom_line(data = smooth_trade_1 |> filter(year_entry <= 0),
+             aes(x = year_entry, y = .estimate),
+             color = custom_colors[2], linewidth = 1.2) +
+   geom_point(data = trade_residuals |> filter(year_entry <= 0),
+              aes(x = year_entry, y = residuals),
+              color = custom_colors[2], size = 2, , alpha = 0.5) +
+   geom_ribbon(data = smooth_trade_1 |> filter(year_entry <= 0),
+               aes(x = year_entry, ymin = .estimate - 2 * .se,
+                   ymax = .estimate + 2 * .se),
+               fill = custom_colors[2], alpha = 0.15) +
+   ##post-CITES
+   geom_line(data = smooth_trade_2 |> filter(year_entry >= 0),
+             aes(x = year_entry, y = .estimate),
+             color = custom_colors[1], linewidth = 1.2) +
+   geom_point(data = trade_residuals |> filter(year_entry >= 0 & listed == 1),
+              aes(x = year_entry, y = residuals),
+              color = custom_colors[1], size = 2, alpha = 0.5) +
+   geom_ribbon(data = smooth_trade_2 |> filter(year_entry >= 0),
+               aes(x = year_entry, ymin = .estimate - 2 * .se,
+                   ymax = .estimate + 2 * .se),
+               fill = custom_colors[1], alpha = 0.15) +
+   #secondary model, before CITES
+   geom_line(data = smooth_trade_12 |> filter(year_entry <= 0),
+             aes(x = year_entry, y = .estimate),
+             color = "dark gray", linewidth = 1.2) +
+   geom_ribbon(data = smooth_trade_12 |> filter(year_entry <= 0),
+               aes(x = year_entry, ymin = .estimate - 2 * .se,
+                   ymax = .estimate + 2 * .se),
+               fill = "dark gray", alpha = 0.15) +
+   #secondary model after CITES
+   geom_line(data = smooth_trade_22 |> filter(year_entry >= 0),
+             aes(x = year_entry, y = .estimate),
+             color = "dark gray", linewidth = 1.2) +
+   geom_ribbon(data = smooth_trade_22 |> filter(year_entry >= 0),
+               aes(x = year_entry, ymin = .estimate - 2 * .se,
+                   ymax = .estimate + 2 * .se),
+               fill = "dark gray", alpha = 0.15) +
+   facet_wrap(~listed, nrow = 1, scales = "free_x") +
+   theme_mypaper() +
+   ylab("Model predicted effect") +
+   xlab("Years before and after CITES listing"))
+
+# Year trend plot
+(year_plot <- ggplot() +
+   geom_line(data = year_trade, aes(x = year, y = .estimate),
+             color = trend_colors["production"]) +
+   geom_ribbon(data = year_trade,
+               aes(x = year, ymin = .estimate - 2 * .se,
+                   ymax = .estimate + 2 * .se),
+               fill = fill_colors["production"],
+               alpha = 0.1) +
+  #secondary model
+  geom_line(data = year_trade2, aes(x = year, y = .estimate),
+            color = "dark gray") +
+  geom_ribbon(data = year_trade2,
+              aes(x = year, ymin = .estimate - 2 * .se,
+                  ymax = .estimate + 2 * .se),
+              fill = "dark gray",
+              alpha = 0.1) +
+   # Residuals
+   geom_point(data = trade_residuals,
+              aes(x = year, y = residuals),
+              color = fill_colors["production"],
+              alpha = 0.5) +
+   theme_mypaper() +
+   ylab("Model predicted effect") +
+   xlab("Year"))
+
+(smooths_plot <- trend_plot / year_plot +
+   plot_layout(heights = c(20, 15)))
+
+ggsave(plot = smooths_plot,
+       here("output/01_figures/artis_v2/fig2_gam_trade_smooths.pdf"),
+       width = 12, height = 10, units = "in", dpi = 600)
+
+```
+
+
+Check which countries and species were present only before or after CITES listings
+```{r, iso-sp_befaf}
+resid_all <- read_rds(here("output/artis_v2", "pred_df_trade2.rds"))
+
+#countries 
+resid_all |> group_by(listed) |> count(source_country_iso3c) |> summarise(n_countries = n_distinct(source_country_iso3c))
+countries_0 <- resid_all |>
+  filter(listed == 0) |>
+  distinct(source_country_iso3c)
+
+countries_1 <- resid_all |>
+  filter(listed == 1) |>
+  distinct(source_country_iso3c)
+
+only_in_0 <- anti_join(countries_0, countries_1, by = "source_country_iso3c")
+only_in_1 <- anti_join(countries_1, countries_0, by = "source_country_iso3c")
+
+only_in_0
+only_in_1
+
+#check production data
+tmp <- resid_all |> filter(has_reservation == "FALSE") |>
+  select(year, source_country_iso3c, sciname, annual_sp, listed)
+prod <- read_rds(here("output/chondri_prod_ARTIS_v2april2026.rds"))
+
+prod_only_0 <- prod |>
+  filter(country_iso3_alpha %in% only_in_0$source_country_iso3c)
+
+join_prod_0 <- prod_only_0 |>
+  left_join(tmp, by = c("country_iso3_alpha" = "source_country_iso3c",
+                                    "year", "SciName" = "sciname")) 
+#this gives listed == 0 when the species, year from that source country is also found in export data
+# I want to see if these countries have production for those species in years after, which in this data would be listed == NA
+pairs_listed0 <- join_prod_0 |>
+  filter(listed == 0) |>
+  distinct(country_iso3_alpha, SciName)
+
+pairs_listed_na <- join_prod_0 |>
+  filter(is.na(listed)) |>
+  distinct(country_iso3_alpha, SciName)
+
+common_pairs <- inner_join(
+  pairs_listed0,
+  pairs_listed_na,
+  by = c("country_iso3_alpha", "SciName")
+)
+common_pairs
+only_in_0 |> filter(!source_country_iso3c %in% common_pairs$country_iso3_alpha)
+# A tibble: 7 × 1
+#  source_country_iso3c
+#  <fct>               
+#1 DNK                 
+#2 URY                 
+#3 IRL                 
+#4 DEU                 
+#5 KOR                 
+#6 MOZ                 
+#7 MDV              
+
+## now check if countries only in listed == 1 had production before
+prod_only_1 <- prod |>
+  filter(country_iso3_alpha %in% only_in_1$source_country_iso3c)
+
+join_prod_1 <- prod_only_1 |>
+  left_join(tmp, by = c("country_iso3_alpha" = "source_country_iso3c",
+                                    "year", "SciName" = "sciname")) 
+#this gives listed == 1 when the species, year from that source country is also found in export data
+# I want to see if these countries have production for those species in years after, which in this data would be listed == NA
+pairs_listed1 <- join_prod_1 |>
+  filter(listed == 1) |>
+  distinct(country_iso3_alpha, SciName)
+
+pairs_listed_na1 <- join_prod_1 |>
+  filter(is.na(listed)) |>
+  distinct(country_iso3_alpha, SciName)
+
+common_pairs_1 <- inner_join(
+  pairs_listed1,
+  pairs_listed_na1,
+  by = c("country_iso3_alpha", "SciName")
+)
+common_pairs_1
+# country_iso3_alpha SciName                 
+#  <chr>              <chr>                   
+#1 MYS                sphyrna lewini          
+#2 PLW                carcharhinus falciformis
+#3 PLW                carcharhinus longimanus 
+#4 COG                glaucostegus cemiculus  
+#5 SLB                carcharhinus falciformis
+#6 KEN                isurus oxyrinchus       
+
+only_in_1 |> filter(!source_country_iso3c %in% common_pairs_1$country_iso3_alpha)
+#countries that were only in exports after lsiting did not produce listed speices before
+#but other shark products?
+View(join_prod_1 |> filter(is.na(listed)) |> distinct(year, country_iso3_alpha, SciName))
+View(join_prod_1 |> filter(is.na(listed)) |> distinct(SciName))
+# so the production during years before listing is just sper aggregated
+
+#same but species
+
+resid_all |> group_by(listed) |> count(sciname) |> summarise(n_species = n_distinct(sciname))
+species_0 <- resid_all |>
+  filter(listed == 0) |>
+  distinct(sciname)
+
+species_1 <- resid_all |>
+  filter(listed == 1) |>
+  distinct(sciname)
+
+(sp_in_0 <- anti_join(species_0, species_1, by = "sciname"))
+(sp_in_1 <- anti_join(species_1, species_0, by = "sciname"))
+
+#now I want to know if these species were produced in these countries before 
+
+## now check if countries only in listed == 1 had production before
+prod_sp_1 <- prod |>
+  filter(SciName %in% sp_in_1$sciname)
+
+join_prod_1 <- prod_sp_1 |>
+  left_join(tmp, by = c("country_iso3_alpha" = "source_country_iso3c",
+                                    "year", "SciName" = "sciname")) 
+View(join_prod_1)
+
+#species only in export data after listing are also in landing data after
+
+```
+
+
+```{r, fig4 boxplot bad}
+library(janitor)
+custom_colors <- viridis(n = 4, option = "viridis")[c(1, 3)]
+#silky shark example
+resid_all |> filter(sciname == "carcharhinus falciformis") |>
+  mutate(bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing")),
+         country = countrycode(source_country_iso3c,
+                               "iso3c", "country.name")) |>
+  group_by(bef_af, source_country_iso3c) |>
+  reframe(total = sum(annual_sp, na.rm = TRUE)) |>
+  select(source_country_iso3c, bef_af, total) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  group_by(change) |>
+  reframe(n_countries = n_distinct(source_country_iso3c))
+
+list_all <- resid_all |>
+  filter(sciname %in% highs$sciname) |>
+  mutate(bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing")),
+         country = countrycode(source_country_iso3c,
+                               "iso3c", "country.name")) |>
+  group_by(bef_af, source_country_iso3c, sciname) |>
+  reframe(total = sum(annual_sp, na.rm = TRUE)) |>
+  select(source_country_iso3c, sciname, bef_af, total)
+#all species that are exported at significantly high levels, are exported by 64 countries at some level
+list_all |> distinct(source_country_iso3c) #64
+list_all |> distinct(sciname) #19
+
+#check how many species stopped exporting
+list_all |> group_by(sciname, bef_af) |>
+  reframe(total = sum(total, na.rm = TRUE)) |>
+  group_by(sciname) |>
+  filter(n() == 1)
+#only mobula and rhincodon typus
+
+list_all |>
+  group_by(sciname, bef_af) |>
+  reframe(total = sum(total, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change"))
+##Species                            
+#12 decreased exports
+#5 increased exports
+#2 started exporting
+ # sciname                  before_listing after_listing change
+ #  <fct>                             <dbl>         <dbl> <chr>
+# 1 alopias                       38177.           8064.  Decreased exports
+# 2 alopias pelagicus             42535.          17163.  Decreased exports
+# 3 alopias superciliosus          1915.           1497.  Decreased exports
+# 4 alopias vulpinus               2957.            355.  Decreased exports
+# 5 carcharhinus falciformis      42102.          15273.  Decreased exports
+# 6 carcharhinus longimanus        1452.            824.  Decreased exports
+# 7 carcharodon carcharias            0.279          49.2 Increased exports
+# 8 cetorhinus maximus             6929.            559.  Decreased exports
+# 9 glaucostegus cemiculus         5321.           3735.  Decreased exports
+#10 isurus oxyrinchus            123310.          10621.  Decreased exports
+#11 lamna nasus                   21636.            302.  Decreased exports
+#12 mobula                            0             391.  Started exporting
+#13 mobula birostris                 27.4           207.  Increased exports
+#14 mobula mobular                  204.            293.  Increased exports
+#15 potamotrygon                    666.            793.  Increased exports
+#16 pristidae                        52.4          2577.  Increased exports
+#17 rhincodon typus                   0             499.  Started exporting
+#18 sphyrna lewini                 2703.            600.  Decreased exports
+#19 sphyrna zygaena                1747.            417.  Decreased exports
+
+list_all |>
+  group_by(source_country_iso3c, bef_af) |>
+  reframe(total = sum(total, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  group_by(change) |>
+  reframe(n_countries = n_distinct(source_country_iso3c)) 
+##summary countries
+# change            n_countries
+#  <chr>                   <int>
+#1 Decreased exports          27
+#2 Increased exports           8
+#3 Started exporting           5
+#4 Stopped exporting          24
+library(janitor)
+## countries that increase, decrease, stop and start exports of listed species 
+#before vs after and species before and after
+resid_all |>
+  mutate(listed = as.factor(listed),
+         bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing"))) |>
+  group_by(source_country_iso3c, sciname, bef_af) |>
+  reframe(total = sum(annual_sp, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  group_by(change) |>
+  reframe(n_countries = n_distinct(source_country_iso3c)) 
+# change            n_countries
+#  <chr>                   <int>
+#1 Decreased exports          27
+#2 Increased exports          16
+#3 Started exporting          20
+#4 Stopped exporting          41
+
+
+#countries that stop, start, decrease and increase exports of all listed species after listing
+
+resid_all |>
+  mutate(listed = as.factor(listed),
+         bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing"))) |>
+  group_by(source_country_iso3c, bef_af) |>
+  reframe(total = sum(annual_sp, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  group_by(change) |>
+  reframe(n_countries = n_distinct(source_country_iso3c)) 
+#change            n_countries
+#  <chr>                   <int>
+#1 Decreased exports          28
+#2 Increased exports           7
+#3 Started exporting           5
+#4 Stopped exporting          24
+
+
+
+
+list_all |>
+  group_by(source_country_iso3c, bef_af) |>
+  reframe(total = sum(total, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  filter(change %in% c("Started exporting", "Increased exports")) |>
+  distinct(source_country_iso3c, change) |>
+  arrange(change)
+# 8 increased
+# 5 started 
+#LBR                  Increased exports
+# 2 MEX                  Increased exports
+# 3 MHL                  Increased exports
+# 4 PER                  Increased exports
+# 5 PNG                  Increased exports
+# 6 SYC                  Increased exports
+# 7 TZA                  Increased exports
+# 8 VEN                  Increased exports
+# 9 COG                  Started exporting
+#10 KEN                  Started exporting
+#11 MYS                  Started exporting
+#12 PLW                  Started exporting
+#13 SLB                  Started exporting
+
+list_all |>
+  group_by(source_country_iso3c, sciname, bef_af) |>
+  reframe(total = sum(total, na.rm = TRUE)) |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  mutate(change = case_when(before_listing > 0 & after_listing == 0 ~ "Stopped exporting",
+                            before_listing == 0 & after_listing > 0 ~ "Started exporting",
+                            before_listing < after_listing ~ "Increased exports",
+                            before_listing > after_listing ~ "Decreased exports",
+                            TRUE ~ "No change")) |>
+  filter(change %in% c("Started exporting", "Increased exports")) |>
+  select(source_country_iso3c, sciname, change) |> View()
+
+list_all |> filter(source_country_iso3c == "MAR") |>
+  distinct(sciname, bef_af)
+
+
+list <- list_all   |>
+  pivot_wider(names_from = bef_af, values_from = total) |>
+  clean_names() |>
+  mutate_all(~replace(., is.na(.), 0)) |>
+  filter(before_listing == 0 & after_listing > 0 |
+           before_listing < after_listing) |>
+  select(source_country_iso3c, sciname) |>
+  mutate(key = paste0(sciname, "_", source_country_iso3c))
+
+boxplot_df <- resid_all |>
+  mutate(bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing")),
+         country = countrycode(source_country_iso3c,
+                               "iso3c", "country.name")) |>
+  mutate(key = paste0(sciname, "_", source_country_iso3c)) |>
+  filter(key %in% list$key)
+
+
+list |> distinct(source_country_iso3c)
+#28 countries
+list |> distinct(sciname)
+#18 species
+
+high_res <- ggplot(boxplot_df,
+                   aes(x = country, y = log(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, #outlier.shape = NA,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, scales = "free") + #, scales = "free_x") +
+  scale_x_discrete(expand = c(0.0, -5)) +
+  theme_pubclean(base_size = 16) + #base_size = 34
+  theme(axis.text.x = element_text(angle = 60, hjust = 1),
+        strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+
+ggsave(
+  here("output", "01_figures/artis_v2", "high_residuals_boxplot_3.pdf"),
+  plot = high_res,
+  width = 30,
+  height = 22,
+  dpi = 600,
+  units = "in"
+)
+
+
+# list of species to make tall
+tall <- c("carcharhinus longimanus", "carcharhinus falciformis",
+           "sphyrna lewini")
+
+high_res_tall  <- ggplot(boxplot_df |> filter(sciname %in% tall),
+                   aes(x = country, y = sqrt(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, #outlier.shape = 2,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, ncol = 3, scales = "free_y") +
+  theme_pubclean(base_size = 16) +
+  theme(strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+high_res_small <- ggplot(boxplot_df |> filter(!sciname %in% tall),
+                   aes(x = country, y = sqrt(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, width = 0.9, # outlier.shape = 2,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, ncol = 4, scales = "free_y") + #,
+  #scale_x_discrete(expand = c(0.0, -15)) +
+  theme_pubclean(base_size = 16) +
+  theme(strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+final_plot <- (high_res_tall / high_res_small)
+
+final <- final_plot + plot_layout(heights = c(40, 35))
+```
+
+```{r, save boxplot}
+ggsave(
+  here("output", "01_figures/artis_v2", "high_residuals_bad.pdf"),
+  plot = final,
+  width = 16,
+  height = 22,
+  dpi = 600,
+  units = "in"
+)
+
+ggsave(
+  here("output", "01_figures/artis_v2", "high_residuals_boxplot_bad_a.pdf"),
+  plot = high_res_tall,
+  width = 26,
+  height = 10,
+  dpi = 600,
+  units = "in"
+)
+
+ggsave(
+  here("output", "01_figures/artis_v2", "high_residuals_boxplot_bad_b.pdf"),
+  plot = high_res_small,
+  width = 26,
+  height = 22,
+  dpi = 600,
+  units = "in"
+)
+
+```
+
+deleeete
+```{r, boxplot all}
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(1, 3)]
+
+boxplot_df <- resid_all |>
+  mutate(bef_af = case_when(listed == 0 ~ "Before listing",
+                            listed == 1 ~ "After listing"),
+         bef_af = factor(bef_af, levels = c("Before listing",
+                                            "After listing")),
+         country = countrycode(source_country_iso3c,
+                               "iso3c", "country.name")) |>
+  filter(sciname %in% highs$sciname)
+
+boxplot_df |> distinct(source_country_iso3c)
+#64 countries
+
+high_res <- ggplot(boxplot_df,
+                   aes(x = country, y = log(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, #outlier.shape = NA,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, scales = "free_y") + #, scales = "free_x") +
+  scale_x_discrete(expand = c(0.0, -5)) +
+  theme_pubclean(base_size = 16) + #base_size = 34
+  theme(axis.text.x = element_text(angle = 60, hjust = 1),
+        strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+
+ggsave(
+  here("output", "01_figures/artis_v2", "high_residuals_boxplot_3.pdf"),
+  plot = high_res,
+  width = 30,
+  height = 22,
+  dpi = 600,
+  units = "in"
+)
+
+
+# list of species to make tall
+tall <- c("carcharhinus longimanus", "lamna nasus", "sphyrna lewini", "sphyrna zygaena")
+
+high_res_tall  <- ggplot(boxplot_df |> filter(sciname %in% tall),
+                   aes(x = country, y = log(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, #outlier.shape = 2,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, ncol = 2, scales = "free_y") + #, 
+  theme_pubclean(base_size = 16) +
+  theme(strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+high_res_small <- ggplot(boxplot_df |> filter(!sciname %in% tall),
+                   aes(x = country, y = log(annual_sp), fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, width = 0.9, # outlier.shape = 2,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 1, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  scale_fill_manual(values = custom_colors, name = "Period") +
+  scale_color_manual(values = custom_colors, name = "Period") +
+  coord_flip() +
+  facet_wrap(~ sciname, ncol = 3, scales = "free_y") + #, 
+  scale_x_discrete(expand = c(0.0, -15)) +
+  theme_pubclean(base_size = 16) +
+  theme(strip.text = element_text(size = 16),
+        axis.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 16))
+
+final_plot <- (high_res_tall / high_res_small)
+
+final <- final_plot + plot_layout(heights = c(40, 35))
+```
+
+
+```{r, fig5 late trade}
+late_sp <- resid_all |> filter(year_entry >= 10) |> distinct(sciname)
+
+new_palette <- c("#D1495B", "#E07B39", "#B07AA1", "#5DC1B9", "#4E4E4E", "#6CAB4F")
+alt_palette <- c("#C1666B", "#8C6A5D", "#6BAF92", "#4C8DAE", "#826BAF", "#3B3B3B")
+okabe <- c("#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7")
+library(RColorBrewer)
+
+okabe_extended <- c(
+  "#E69F00", "#56B4E9", "#009E73", "#0072B2", 
+  "#D55E00", "#CC79A7", "#000000", "#999999",  # adds black + grey from full Okabe
+  brewer.pal(5, "Set2")  # 4 more from a similarly muted palette
+)
+
+ggplot(resid_all |> filter(sciname %in% late_sp$sciname) |>
+  group_by(sciname, year_entry) |> reframe(exports = sum(annual_sp))) +
+  geom_point(aes(x = year_entry, y = exports, color = sciname),
+             size = 3, alpha = 0.6) +
+  geom_line(aes(x = year_entry, y = exports, color = sciname),
+             linewidth = 2, alpha = 0.6) +
+  theme_pubclean(base_size = 15) +
+  scale_color_manual(values = okabe_extended) +
+  xlab("Years since CITES listing") +
+  ylab("Annual exports (tonnes LWE)")
+
+ggsave(here("output", "01_figures/artis_v2", "late_response_species.pdf"),
+       width = 10, height = 7, dpi = 600)
+
+```
+
+##all out here
+```{r, fig3 scattered trade}
+resid_all
+glimpse(resid_all)
+
+(residuals_trade <- trade_residuals |>
+   #filter(model == "Trade") |>
+   group_by(source_country_iso3c, listed) |>
+   reframe(mean(residuals, na.rm = TRUE)) |>
+   pivot_wider(values_from = "mean(residuals, na.rm = TRUE)",
+               names_from = listed,
+               values_fill = 0) |>
+   rename(before = "0", after = "1") |>
+   mutate(delta = before - after))
+
+#(residuals_production <- resid_all |>
+#   filter(model == "Production") |>
+#   group_by(iso3c, listed) |> #v2
+#   reframe(mean(residuals, na.rm = TRUE)) |>
+#   pivot_wider(values_from = "mean(residuals, na.rm = TRUE)",
+#               names_from = listed,
+#               values_fill = 0) |>
+#   rename(before = "0", after = "1",
+#          source_country_iso3c = "iso3c") |>
+#   mutate(delta = before - after,
+#          model = "production"))
+
+(trade_residuals <- resid_all |>
+   filter(model == "Trade") |>
+   select(year, source_country_iso3c, model, sciname, residuals, listed))
+
+#(production_residuals <- resid_all |>
+#   filter(model == "Production") |>
+#   select(year, iso3c, sciname, residuals, model, listed) |> #v2
+#   rename(source_country_iso3c = iso3c, #v2
+#          sciname = sciname))
+glimpse(trade_residuals)
+
+#(country_residuals <- trade_residuals |>
+   #rbind(production_residuals) |>
+#   group_by(model, listed) |>
+#   mutate(category =
+#            case_when(residuals >= quantile(residuals, 0.9)
+#                      ~ "High Residuals",   # Top 10%
+#                      residuals <= quantile(residuals, 0.1) ~
+#                        "Low Residuals",   # Bottom 10%
+#                      residuals < quantile(residuals, 0.9) &
+#                        residuals > quantile(residuals, 0.1) ~ "Middle",
+#                      TRUE ~ "NA")) |>
+#   ungroup() |>
+#   select(-c(sciname, year, residuals)))
+
+
+#(deltas_df <- residuals_trade) |>
+   #rbind(residuals_production))
+
+# Generate discrete viridis colors
+timing_colors_viridis <- viridis(n = 3, option = "D")
+
+# Match to categories
+names(timing_colors_viridis) <- c(
+  "High Residuals",
+  "Middle",
+  "Low Residuals"
+)
+
+
+(fig_3 <- ggplot(residuals_trade,
+                 aes(x = before, y = after)) +
+   geom_point(size = 3, alpha = 0.7) +
+   #scale_color_manual(values = plasma_palette[c(3, 6, 8)]) +
+   #scale_color_manual(values = timing_colors_viridis) +
+   theme_minimal() +
+   geom_text_repel(aes(label = source_country_iso3c),
+                   size = 5, max.overlaps = 20, box.padding = 0.4,
+                   point.padding = 0.2, segment.color = "grey50") +
+   geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+   geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+   theme(legend.text = element_text(size = 16),
+         legend.title = element_blank(),
+         axis.text.x = element_text(size = 16),
+         axis.text.y = element_text(size = 16),
+         axis.title = element_text(size = 20)) +
+   coord_cartesian(xlim = c(-4, 4), ylim = c(-4, 4)) +
+   labs(x = expression("Average residuals before listing"),
+        y = expression("Average residuals after listing")))
+
+
+#save figure
+ggsave(here("output", "01_figures","fig3_scattered_bef_af_trade.pdf"),
+       plot = fig_3, width = 15, height = 8, dpi = 600)
+
+```
+
+
+
+```{r, fig3b sp residuals}
+
+smooths_estimate <- smooth_trade_2 |>
+  filter(year_entry > 0) |>
+  select(.estimate, year_entry, listed) |>
+  mutate(year_entry = floor(year_entry)) |>
+  group_by(year_entry, listed) |>
+  reframe(av_estimate = mean(.estimate), listed)
+
+smooths_estimate_1 <- smooth_trade_1 |>
+  filter(year_entry <= 0) |>
+  select(.estimate, year_entry, listed) |>
+  mutate(year_entry = floor(year_entry)) |>
+  group_by(year_entry, listed) |>
+  reframe(av_estimate = mean(.estimate), listed)
+
+smooths_estimate_all <- rbind(smooths_estimate_1, smooths_estimate)
+
+sp_residuals_df <- resid_all |>
+  select(source_country_iso3c, sciname, listed, year_entry, residuals) |>
+  left_join(smooths_estimate_all, by = c("year_entry", "listed"),
+            relationship = "many-to-many") |>
+  unique() |>
+  group_by(sciname, listed) |>
+  reframe(mean_resid = mean(residuals, na.rm = TRUE),
+          mean_est = mean(av_estimate, na.rm = TRUE)) |>
+  pivot_wider(names_from = listed,
+              values_from = c(mean_resid, mean_est),
+              values_fill = 0,
+              names_glue = "{.value}_{listed}")
+
+#group them into: stopped trade, increased trade, decreased trade, started trade
+#data <- sp_residuals |>
+#  mutate(group = case_when(mean_resid_0 == 0 & mean_resid_1 != 0 ~ "Stopped exports",
+#                          mean_resid_1 != 0 & mean_resid_0 == 0 ~ "Started exports",
+#                          after > before ~ "Increased exports",
+#                          after < before ~ "Decreased exports"),
+#         group = factor(group,
+#                        levels = c("Stopped exports", "Decreased exports",
+#                                   "Increased exports", "Started exports"))) |>
+#  pivot_longer(cols = -c(1, 5),
+#               names_to = "observation",
+#               values_to = "value") |>
+#  arrange(group, sciname)
+
+#group them into: stopped trade, started trade, above trend, below trend
+glimpse(sp_residuals_df)
+
+data_sp <- sp_residuals_df |>
+  mutate(group = case_when(
+    mean_resid_1 == 0 & mean_resid_0 != 0 ~ "Stopped exports",
+    mean_resid_0 == 0 & mean_resid_1 != 0 ~ "Started exports",
+    mean_resid_1 > mean_est_1 & mean_resid_1 != 0 ~ "Above global trend",
+    mean_resid_1 < mean_est_1 & mean_resid_1 != 0 ~ "Below global trend"
+  ),
+  group = factor(group, levels = c(
+    "Stopped exports",
+    "Below global trend",
+    "Above global trend",
+    "Started exports"
+  ))) |>
+  pivot_longer(cols = -c(1, 6),
+               names_to = "observation",
+               values_to = "value") |>
+  arrange(group, sciname) |>
+  filter(!grepl("mean_est", observation))
+
+data <- data_sp
+# Set a number of 'empty bar' to add at the end of each group
+empty_bar <- 2
+nObsType <- nlevels(as.factor(data$observation))
+obs_levels <- levels(as.factor(data$observation))
+
+#Using do()
+data_with_gaps <- data %>%
+  group_by(group) %>%
+  do({
+    current_data <- .
+    # Create empty rows
+    empty_rows <- data.frame(
+      sciname = rep(NA, empty_bar * nObsType),
+      group = rep(unique(current_data$group), empty_bar * nObsType),
+      observation = rep(obs_levels, empty_bar),
+      value = rep(NA, empty_bar * nObsType),
+      stringsAsFactors = FALSE
+    )
+    # Add any other columns
+    for (col in names(current_data)) {
+      if (!col %in% names(empty_rows)) {
+        empty_rows[[col]] <- NA
+      }
+    }
+    # Combine
+    rbind(current_data, empty_rows)
+  }) %>%
+  ungroup()
+
+# Assign IDs
+data_with_gaps$id <- rep(seq(1, nrow(data_with_gaps) / nObsType),
+                         each = nObsType)
+data <- data_with_gaps
+
+
+#Create label_data only from non-NA entries
+label_data <- data |>
+  group_by(id, sciname) |>
+  summarize(tot = sum(value, na.rm = TRUE), .groups = "drop")
+
+number_of_bar <- nrow(label_data)
+angle <- 90 - 360 * (label_data$id - 0.5) / number_of_bar
+label_data$hjust <- ifelse(angle < -90, 1, 0)
+label_data$angle <- ifelse(angle < -90, angle + 180, angle)
+
+# Base data and grid data
+base_data <- data |>
+  filter(!is.na(sciname)) |>
+  group_by(group) |>
+  summarize(start = min(id), end = max(id), .groups = "drop") |>
+  rowwise() |>
+  mutate(title = mean(c(start, end)))
+
+grid_data <- base_data
+grid_data$end <- grid_data$end[c(nrow(grid_data),
+                                 seq_len(nrow(grid_data) - 1))] + 1
+grid_data$start <- grid_data$start - 1
+grid_data <- grid_data[-1, ]
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(1, 3)]
+
+# circular dot plot
+
+sp_residuals <- ggplot(data |> filter(observation != "delta"),
+                       aes(x = sciname)) +
+  geom_point(aes(x = as.factor(id), y = value,
+                 color = forcats::fct_rev(observation)), size = 3) +
+ # Add the connecting segments between before/after points
+  geom_line(aes(x = as.factor(id), y = value, group = sciname),
+            color = "gray50", alpha = 0.5, linewidth = 0.8) +
+  scale_color_manual(values = custom_colors, name = "CITES status") +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -2, xend = start, yend = -2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 2, xend = start, yend = 2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -4, xend = start, yend = -4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  # Add text showing the value of each 100/75/50/25 lines
+  annotate("text", x = rep(max(data$id), 4), y = c(-4, -2, 0, 2),
+           label = c("-4", "-2", "0", "2"),
+           color = "black", size = 4, angle = 0, fontface = "bold", hjust = 1) +
+  ylim(-5, 10) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 10),
+    axis.text = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = unit(rep(-1, 4), "cm")
+  ) +
+  coord_polar() +
+ # Add labels on top of each bar
+  geom_text(data = label_data,
+            aes(x = id, y = 1.7, label = sciname, hjust = hjust),
+            color = "black", fontface = "bold", alpha = 0.6, size = 5,
+            angle = label_data$angle, inherit.aes = FALSE) +
+  # Add base line information
+  geom_segment(data = base_data,
+               aes(x = start, y = 0, xend = end, yend = 0),
+               colour = "black", alpha = 0.8, size = 0.2,
+               inherit.aes = FALSE) +
+  # Base text position adjusted from y = -18 to y = -0.8
+  geom_text(data = base_data, aes(x = title, y = 6, label = group),
+            hjust = c(1.5, 1.5, 1.5, 1.5), colour = "black",
+            alpha = 0.8, size = 4,
+            fontface = "bold", inherit.aes = FALSE)
+
+#sp_residuals
+ggsave(here("output", "01_figures", "fig3_circular_res_point_species.pdf"),
+       plot = sp_residuals, width = 10, height = 10, dpi = 600)
+
+
+#### final figure
+
+# First, determine the boundaries between groups
+# Assuming groups are ordered, I can calculate where each group ends
+group_boundaries <- data |>
+  filter(observation != "delta") |>
+  group_by(group) |>
+  summarise(
+    min_id = min(as.numeric(id)),
+    max_id = max(as.numeric(id))
+  ) |>
+  arrange(min_id)
+
+add_group_shading <- function(p, boundaries) {
+  for(i in 1:(nrow(boundaries)-1)) {
+    p <- p + annotate("rect", 
+                     xmin = boundaries$max_id[i] + 0.5, 
+                     xmax = boundaries$min_id[i+1] - 0.5,
+                     ymin = -Inf, ymax = Inf, 
+                     fill = "lightgray", alpha = 0.3)
+  }
+  return(p)
+}
+
+
+sp_residuals_x <- ggplot(data |> filter(observation != "delta"),
+       aes(x = sciname)) +
+  # Add shaded rectangles between groups
+  annotate("rect",
+           xmin = group_boundaries$max_id[1] - 1.5,
+           xmax = group_boundaries$min_id[1] - 0.5,
+           ymin = -Inf, ymax = Inf,
+           fill = "lightgray", alpha = 0.3) +
+  annotate("rect",
+           xmin = group_boundaries$max_id[2] - 1.5,
+           xmax = group_boundaries$min_id[2] - 0.5,
+           ymin = -Inf, ymax = Inf,
+           fill = "lightgray", alpha = 0.3) +
+  annotate("rect",
+           xmin = group_boundaries$max_id[3] - 1.5,
+           xmax = group_boundaries$min_id[3] - 0.5,
+           ymin = -Inf, ymax = Inf,
+           fill = "lightgray", alpha = 0.3) +
+  annotate("rect",
+           xmin = group_boundaries$max_id[4] - 1.5,
+           xmax = group_boundaries$min_id[4] - 0.5,
+           ymin = -Inf, ymax = Inf,
+           fill = "lightgray", alpha = 0.3) +
+  # Add text annotations for each group
+  annotate("text", 
+           x = (group_boundaries$max_id[1] + group_boundaries$min_id[1]) / 2 - 1,
+           y = Inf, 
+           label = unique(data$group[data$id >= group_boundaries$min_id[1] & data$id <= group_boundaries$max_id[1]])[1],
+           vjust = 1.2, hjust = 0.5, 
+           size = 3, fontface = "bold") +
+  annotate("text", 
+           x = (group_boundaries$max_id[2] + group_boundaries$min_id[2]) / 2 - 1,
+           y = Inf, 
+           label = unique(data$group[data$id >= group_boundaries$min_id[2] & data$id <= group_boundaries$max_id[2]])[1],
+           vjust = 1.2, hjust = 0.5, 
+           size = 3, fontface = "bold") +
+  annotate("text", 
+           x = (group_boundaries$max_id[3] + group_boundaries$min_id[3]) / 2 - 1,
+           y = Inf, 
+           label = unique(data$group[data$id >= group_boundaries$min_id[3] & data$id <= group_boundaries$max_id[3]])[1],
+           vjust = 1.2, hjust = 0.5, 
+           size = 3, fontface = "bold") +
+  annotate("text", 
+           x = (group_boundaries$max_id[4] + group_boundaries$min_id[4]) / 2 - 1,
+           y = Inf, 
+           label = unique(data$group[data$id >= group_boundaries$min_id[4] & data$id <= group_boundaries$max_id[4]])[1],
+           vjust = 1.2, hjust = 0.5, 
+           size = 3, fontface = "bold") +
+  # Add more rectangles as needed for additional group boundaries
+  geom_point(aes(x = as.factor(id), y = value,
+                 color = forcats::fct_rev(observation)), size = 3) +
+  geom_line(aes(x = as.factor(id), y = value, group = sciname),
+            color = "gray50", alpha = 0.5, linewidth = 0.8) +
+  scale_color_manual(values = custom_colors, name = "CITES status") +
+  scale_x_discrete(labels = unique(data$sciname)[order(data$id)]) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, hjust = 1),
+        axis.title = element_text(size = 12),
+        legend.position = "right")
+
+ggsave(here("output", "01_figures", "fig4_res_point_hori.pdf"),
+       plot = sp_residuals_x, width = 10, height = 8, dpi = 600)
+
+
+```
+
+```{r, new sp circular}
+# circular barplot for countries
+list_est <- smooths_trade |>
+  group_by(.smooth) |>
+  reframe(overall_est = mean(.estimate)) |>
+  pivot_wider(names_from = .smooth, values_from = overall_est) |>
+  rename(year = `s(year)`, listed_0 = `s(year_entry):listed0`, listed_1 = `s(year_entry):listed1`)
+
+sp_residuals_df <- resid_all |>
+  select(source_country_iso3c, sciname, listed, year_entry, residuals) |>
+  #left_join(smooths_estimate_all, by = c("year_entry", "listed"),
+  #          relationship = "many-to-many") |>
+  unique() |>
+  group_by(sciname, listed) |>
+  reframe(mean_resid = mean(residuals, na.rm = TRUE)) |>
+          #mean_est = mean(av_estimate, na.rm = TRUE)) |>
+  pivot_wider(names_from = listed,
+              values_from = c(mean_resid),
+              values_fill = 0,
+              names_glue = "{.value}_{listed}") |>
+  group_by(sciname) |>
+  mutate(st_0 = case_when(mean_resid_0 != 0 ~ mean_resid_0 - list_est$listed_0,
+                          TRUE ~ mean_resid_0),
+         st_1 = case_when(mean_resid_1 != 0 ~  mean_resid_1 - list_est$listed_1,
+                          TRUE ~ mean_resid_1)) |>
+  select(-c(mean_resid_0, mean_resid_1))
+
+data_sp <- sp_residuals_df |>
+  mutate(group = case_when(
+    st_1 == 0 & st_0 != 0 ~ "Stopped exports",
+    st_0 == 0 & st_1 != 0 ~ "Started exports",
+    st_1 > 0 ~ "Above global trend",
+    st_1 < 0 ~ "Below global trend"
+  ),
+  group = factor(group, levels = c(
+    "Stopped exports",
+    "Below global trend",
+    "Above global trend",
+    "Started exports"
+  ))) |>
+  pivot_longer(cols = -c(1, 4),
+               names_to = "observation",
+               values_to = "value") |>
+  arrange(group, sciname) |>
+  filter(!grepl("mean_est", observation))
+
+data <- data_sp
+# Set a number of 'empty bar' to add at the end of each group
+empty_bar <- 2
+nObsType <- nlevels(as.factor(data$observation))
+obs_levels <- levels(as.factor(data$observation))
+
+#Using do()
+data_with_gaps <- data %>%
+  group_by(group) %>%
+  do({
+    current_data <- .
+    # Create empty rows
+    empty_rows <- data.frame(
+      sciname = rep(NA, empty_bar * nObsType),
+      group = rep(unique(current_data$group), empty_bar * nObsType),
+      observation = rep(obs_levels, empty_bar),
+      value = rep(NA, empty_bar * nObsType),
+      stringsAsFactors = FALSE
+    )
+    # Add any other columns
+    for (col in names(current_data)) {
+      if (!col %in% names(empty_rows)) {
+        empty_rows[[col]] <- NA
+      }
+    }
+    # Combine
+    rbind(current_data, empty_rows)
+  }) %>%
+  ungroup()
+
+# Assign IDs
+data_with_gaps$id <- rep(seq(1, nrow(data_with_gaps) / nObsType),
+                         each = nObsType)
+data <- data_with_gaps
+
+
+#Create label_data only from non-NA entries
+label_data <- data |>
+  group_by(id, sciname) |>
+  summarize(tot = sum(value, na.rm = TRUE), .groups = "drop")
+
+number_of_bar <- nrow(label_data)
+angle <- 90 - 360 * (label_data$id - 0.5) / number_of_bar
+label_data$hjust <- ifelse(angle < -90, 1, 0)
+label_data$angle <- ifelse(angle < -90, angle + 180, angle)
+
+# Base data and grid data
+base_data <- data |>
+  filter(!is.na(sciname)) |>
+  group_by(group) |>
+  summarize(start = min(id), end = max(id), .groups = "drop") |>
+  rowwise() |>
+  mutate(title = mean(c(start, end)))
+
+grid_data <- base_data
+grid_data$end <- grid_data$end[c(nrow(grid_data),
+                                 seq_len(nrow(grid_data) - 1))] + 1
+grid_data$start <- grid_data$start - 1
+grid_data <- grid_data[-1, ]
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(3, 1)]
+okabe <- palette.colors(8, "Okabe-Ito")
+show_col(okabe)
+group_cols <- c("#009E73", "#56B4E9", "#F0E442", "#D55E00")
+
+library(ggnewscale)
+sp_residuals <- ggplot(data |> filter(observation != "delta"),
+                       aes(x = sciname)) +
+  geom_point(aes(x = as.factor(id), y = value,
+                 color = forcats::fct_rev(observation)), size = 3, alpha = 0.7) +
+  scale_color_manual(values = custom_colors, name = "CITES status") +
+  new_scale_color() +
+ # Add the connecting segments between before/after points
+  geom_line(aes(x = as.factor(id), y = value, group = sciname, color = group),
+            alpha = 0.5, linewidth = 0.8) +
+  scale_color_manual(values = group_cols) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -2, xend = start, yend = -2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 2, xend = start, yend = 2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -4, xend = start, yend = -4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  # Add text showing the value of each 100/75/50/25 lines
+  annotate("text", x = rep(max(data$id), 4), y = c(-4, -2, 0, 2),
+           label = c("-4", "-2", "0", "2"),
+           color = "black", size = 4, angle = 0, fontface = "bold", hjust = 1) +
+  ylim(-5, 10) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 10),
+    axis.text = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = unit(rep(-1, 4), "cm")
+  ) +
+  coord_polar() +
+ # Add labels on top of each bar
+  geom_text(data = label_data,
+            aes(x = id, y = 1.7, label = sciname, hjust = hjust),
+            color = "black", fontface = "bold", alpha = 0.6, size = 5,
+            angle = label_data$angle, inherit.aes = FALSE) +
+  # Add base line information
+  geom_segment(data = base_data,
+               aes(x = start, y = 0, xend = end, yend = 0),
+               colour = "black", alpha = 0.8, size = 0.2,
+               inherit.aes = FALSE) +
+  # Base text position adjusted from y = -18 to y = -0.8
+  geom_text(data = base_data, aes(x = title, y = 6, label = group),
+            hjust = c(1.5, 1.5, 1.5, 1.5), colour = "black",
+            alpha = 0.8, size = 4,
+            fontface = "bold", inherit.aes = FALSE)
+
+sp_residuals
+#sp_residuals
+ggsave(here("output", "01_figures", "fig3_circular_res_point_species.pdf"),
+       plot = sp_residuals, width = 10, height = 10, dpi = 600)
+
+```
+
+```{r fig3a country circular}
+# circular barplot for countries
+
+residuals_trade <- resid_all |>
+  select(source_country_iso3c, sciname, listed, year_entry, residuals) |>
+  left_join(smooths_estimate_all, by = c("year_entry", "listed"),
+            relationship = "many-to-many") |>
+  unique() |>
+  group_by(source_country_iso3c, listed) |>
+  reframe(mean_resid = mean(residuals, na.rm = TRUE),
+          mean_est = mean(av_estimate, na.rm = TRUE)) |>
+  pivot_wider(names_from = listed,
+              values_from = c(mean_resid, mean_est),
+              values_fill = 0,
+              names_glue = "{.value}_{listed}") |>
+  mutate(source_country_iso3c = countrycode(origin = "iso3c",
+                                             destination = "country.name",
+                                             source_country_iso3c))
+
+#(residuals_trade <- resid_all |>
+#   filter(model == "Trade") |>
+#   group_by(source_country_iso3c, listed) |>
+#   reframe(mean(residuals, na.rm = TRUE)) |>
+#   pivot_wider(values_from = "mean(residuals, na.rm = TRUE)",
+#               names_from = listed,
+#               values_fill = 0) |>
+#   rename(before = "0", after = "1") |>
+#   mutate(delta = before - after,
+#          source_country_iso3c = countrycode(origin = "iso3c",
+#                                             destination = "country.name",
+#                                             source_country_iso3c)))
+
+#(residuals_prod <- resid_all |>
+#   filter(model == "Production") |>
+#   group_by(iso3c, listed) |> #v2
+#   reframe(mean(residuals, na.rm = TRUE)) |>
+#   pivot_wider(values_from = "mean(residuals, na.rm = TRUE)",
+#               names_from = listed,
+#               values_fill = 0) |>
+#   rename(before = "0", after = "1") |>
+#   mutate(delta_production = before - after))
+
+#group them into: stopped trade, increased trade, decreased trade, started trade
+#data <- residuals_trade |>
+#  mutate(group = case_when(after == 0 & before != 0 ~ "Stopped exports",
+#                          after != 0 & before == 0 ~ "Started exports",
+#                          after > before ~ "Increased exports",
+#                          after < before ~ "Decreased exports"),
+#         group = factor(group,
+#                        levels = c("Stopped exports", "Decreased exports",
+#                                   "Increased exports", "Started exports"))) |>
+#  pivot_longer(cols = -c(1, 5),
+#               names_to = "observation",
+#               values_to = "value") |>
+#  arrange(group, source_country_iso3c)
+
+
+#group them into: stopped trade, increased trade, decreased trade, started trade
+data_country <- residuals_trade |>
+  mutate(group = case_when(
+    mean_resid_1 == 0 & mean_resid_0 != 0 ~ "Stopped exports",
+    mean_resid_0 == 0 & mean_resid_1 != 0 ~ "Started exports",
+    mean_resid_1 > mean_est_1 & mean_resid_1 != 0 ~ "Above global trend",
+    mean_resid_1 < mean_est_1 & mean_resid_1 != 0 ~ "Below global trend"
+  ),
+  group = factor(group, levels = c(
+    "Stopped exports",
+    "Below global trend",
+    "Above global trend",
+    "Started exports"
+  ))) |>
+  pivot_longer(cols = -c(1, 6),
+               names_to = "observation",
+               values_to = "value") |>
+  arrange(group, source_country_iso3c) |>
+  filter(!grepl("mean_est", observation))
+
+data <- data_country
+# Set a number of 'empty bar' to add at the end of each group
+empty_bar <- 2
+nObsType <- nlevels(as.factor(data$observation))
+obs_levels <- levels(as.factor(data$observation))
+
+#Using do()
+data_with_gaps <- data %>%
+  group_by(group) %>%
+  do({
+    current_data <- .
+    # Create empty rows
+    empty_rows <- data.frame(
+      source_country_iso3c = rep(NA, empty_bar * nObsType),
+      group = rep(unique(current_data$group), empty_bar * nObsType),
+      observation = rep(obs_levels, empty_bar),
+      value = rep(NA, empty_bar * nObsType),
+      stringsAsFactors = FALSE
+    )
+    # Add any other columns
+    for (col in names(current_data)) {
+      if (!col %in% names(empty_rows)) {
+        empty_rows[[col]] <- NA
+      }
+    }
+    # Combine
+    rbind(current_data, empty_rows)
+  }) %>%
+  ungroup()
+
+# Assign IDs
+data_with_gaps$id <- rep(seq(1, nrow(data_with_gaps) / nObsType),
+                         each = nObsType)
+data <- data_with_gaps
+
+
+#Create label_data only from non-NA entries
+label_data <- data |>
+  group_by(id, source_country_iso3c) |>
+  summarize(tot = sum(value, na.rm = TRUE), .groups = "drop")
+
+# Rest of your code remains the same...
+number_of_bar <- nrow(label_data)
+angle <- 90 - 360 * (label_data$id - 0.5) / number_of_bar
+label_data$hjust <- ifelse(angle < -90, 1, 0)
+label_data$angle <- ifelse(angle < -90, angle + 180, angle)
+
+# Base data and grid data
+base_data <- data |>
+  filter(!is.na(source_country_iso3c)) |>
+  group_by(group) |>
+  summarize(start = min(id), end = max(id), .groups = "drop") |>
+  rowwise() |>
+  mutate(title = mean(c(start, end)))
+
+grid_data <- base_data
+grid_data$end <- grid_data$end[c(nrow(grid_data),
+                                 seq_len(nrow(grid_data) - 1))] + 1
+grid_data$start <- grid_data$start - 1
+grid_data <- grid_data[-1, ]
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(1,3)]
+
+# circular barplot
+t <- ggplot(data |> filter(observation != "delta"),
+            aes(x = source_country_iso3c)) +
+  # Add the stacked bar
+  geom_bar(aes(x = as.factor(id), y = value, fill = forcats::fct_rev(observation)),
+           stat = "identity", alpha = 0.5) +
+  scale_fill_manual(values = custom_colors, name = "CITES status") +
+  # I do it at the beginning to make sur barplots are OVER it.
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -2, xend = start, yend = -2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 2, xend = start, yend = 2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -4, xend = start, yend = -4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 4, xend = start, yend = 4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  # Add text showing the value of each 100/75/50/25 lines
+  annotate("text", x = rep(max(data$id), 5), y = c(-4, -2, 0, 2, 4),
+           label = c("-4", "-2", "0", "2", "4"),
+           color = "grey", size = 4, angle = 0, fontface = "bold", hjust = 1) +
+  ylim(-5, 10) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 10),
+    axis.text = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = unit(rep(-1, 4), "cm")
+  ) +
+  coord_polar() +
+  # Add labels on top of each bar
+  geom_text(data = label_data,
+            aes(x = id, y = 2, label = source_country_iso3c, hjust = hjust),
+            color = "black", fontface = "bold", alpha = 0.6, size = 5,
+            angle = label_data$angle, inherit.aes = FALSE) +
+  # Add base line information
+  geom_segment(data = base_data,
+               aes(x = start, y = 0, xend = end, yend = 0),
+               colour = "black", alpha = 0.8, size = 0.2,
+               inherit.aes = FALSE) +
+  # Base text position adjusted from y = -18 to y = -0.8
+  geom_text(data = base_data, aes(x = title, y = 6, label = group),
+            hjust = c(0, 0, 0.5, 0), colour = "black",
+            alpha = 0.8, size = 4,
+            fontface = "bold", inherit.aes = FALSE)
+t
+
+ggsave(here("output", "01_figures", "fig3_circular_residuals_bar.pdf"),
+       plot = t, width = 10, height = 10, dpi = 600)
+
+
+# circular dot plot
+
+head(data)
+
+
+d <- ggplot(data |> filter(observation != "delta"),
+            aes(x = source_country_iso3c)) +
+  geom_point(aes(x = as.factor(id), y = value,
+                 color = forcats::fct_rev(observation)), size = 3) +
+  # Add the connecting segments between before/after points
+  geom_line(aes(x = as.factor(id), y = value, group = source_country_iso3c), 
+            color = "gray50", alpha = 0.5, linewidth = 0.8) +
+  scale_color_manual(values = custom_colors, name = "CITES status") +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -2, xend = start, yend = -2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 2, xend = start, yend = 2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -4, xend = start, yend = -4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  # Add text showing the value of each 100/75/50/25 lines
+  annotate("text", x = rep(max(data$id), 4), y = c(-4, -2, 0, 2),
+           label = c("-4", "-2", "0", "2"),
+           color = "grey", size = 4, angle = 0, fontface = "bold", hjust = 1) +
+  ylim(-5, 10) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 10),
+    axis.text = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = unit(rep(-1, 4), "cm")
+  ) +
+  coord_polar() +
+  # Add labels on top of each bar
+  geom_text(data = label_data,
+            aes(x = id, y = 1.7, label = source_country_iso3c, hjust = hjust),
+            color = "black", fontface = "bold", alpha = 0.6, size = 5,
+            angle = label_data$angle, inherit.aes = FALSE) +
+  # Add base line information
+  geom_segment(data = base_data,
+               aes(x = start, y = 0, xend = end, yend = 0),
+               colour = "black", alpha = 0.8, size = 0.2,
+               inherit.aes = FALSE) +
+  # Base text position adjusted from y = -18 to y = -0.8
+  geom_text(data = base_data, aes(x = title, y = 4, label = group),
+            hjust = c(0, 1, 1, 1), colour = "black",
+            alpha = 0.8, size = 4,
+            fontface = "bold", inherit.aes = FALSE)
+
+d
+ggsave(here("output", "01_figures", "fig3_circular_res_point.pdf"),
+       plot = d, width = 10, height = 10, dpi = 600)
+
+
+
+```
+
+```{r, new circular country}
+# circular barplot for countries
+list_est <- smooths_trade |>
+  group_by(.smooth) |>
+  reframe(overall_est = mean(.estimate)) |>
+  pivot_wider(names_from = .smooth, values_from = overall_est) |>
+  rename(year = `s(year)`, listed_0 = `s(year_entry):listed0`, listed_1 = `s(year_entry):listed1`)
+
+residuals_trade <- resid_all |>
+  select(source_country_iso3c, sciname, listed, year_entry, residuals) |>
+  #left_join(smooths_estimate_all, by = c("year_entry", "listed"),
+  #          relationship = "many-to-many") |>
+  unique() |>
+  group_by(source_country_iso3c, listed) |>
+  reframe(mean_resid = mean(residuals, na.rm = TRUE)) |>
+          #mean_est = mean(av_estimate, na.rm = TRUE)) |>
+  pivot_wider(names_from = listed,
+              values_from = c(mean_resid),
+              values_fill = 0,
+              names_glue = "{.value}_{listed}") |>
+  mutate(source_country_iso3c = countrycode(origin = "iso3c",
+                                            destination = "country.name",
+                                            source_country_iso3c)) |>
+  group_by(source_country_iso3c) |>
+  mutate(st_0 = case_when(mean_resid_0 != 0 ~ mean_resid_0 - list_est$listed_0,
+                          TRUE ~ mean_resid_0),
+         st_1 = case_when(mean_resid_1 != 0 ~  mean_resid_1 - list_est$listed_1,
+                          TRUE ~ mean_resid_1)) |>
+  select(-c(mean_resid_0, mean_resid_1))
+
+#group them into: stopped trade, increased trade, decreased trade, started trade
+data_country <- residuals_trade |>
+  mutate(group = case_when(
+    st_1 == 0 & st_0 != 0 ~ "Stopped exports",
+    st_0 == 0 & st_1 != 0 ~ "Started exports",
+    st_1 > 0 ~ "Above global trend",
+    st_1 < 0 ~ "Below global trend"
+  ),
+  group = factor(group, levels = c(
+    "Stopped exports",
+    "Below global trend",
+    "Above global trend",
+    "Started exports"
+  ))) |>
+  pivot_longer(cols = -c(1, 4),
+               names_to = "observation",
+               values_to = "value") |>
+  arrange(group, source_country_iso3c) |>
+  filter(!grepl("mean_est", observation))
+
+data <- data_country
+# Set a number of 'empty bar' to add at the end of each group
+empty_bar <- 2
+nObsType <- nlevels(as.factor(data$observation))
+obs_levels <- levels(as.factor(data$observation))
+
+#Using do()
+data_with_gaps <- data %>%
+  group_by(group) %>%
+  do({
+    current_data <- .
+    # Create empty rows
+    empty_rows <- data.frame(
+      source_country_iso3c = rep(NA, empty_bar * nObsType),
+      group = rep(unique(current_data$group), empty_bar * nObsType),
+      observation = rep(obs_levels, empty_bar),
+      value = rep(NA, empty_bar * nObsType),
+      stringsAsFactors = FALSE
+    )
+    # Add any other columns
+    for (col in names(current_data)) {
+      if (!col %in% names(empty_rows)) {
+        empty_rows[[col]] <- NA
+      }
+    }
+    # Combine
+    rbind(current_data, empty_rows)
+  }) %>%
+  ungroup()
+
+# Assign IDs
+data_with_gaps$id <- rep(seq(1, nrow(data_with_gaps) / nObsType),
+                         each = nObsType)
+data <- data_with_gaps
+
+
+#Create label_data only from non-NA entries
+label_data <- data |>
+  group_by(id, source_country_iso3c) |>
+  summarize(tot = sum(value, na.rm = TRUE), .groups = "drop")
+
+# Rest of your code remains the same...
+number_of_bar <- nrow(label_data)
+angle <- 90 - 360 * (label_data$id - 0.5) / number_of_bar
+label_data$hjust <- ifelse(angle < -90, 1, 0)
+label_data$angle <- ifelse(angle < -90, angle + 180, angle)
+
+# Base data and grid data
+base_data <- data |>
+  filter(!is.na(source_country_iso3c)) |>
+  group_by(group) |>
+  summarize(start = min(id), end = max(id), .groups = "drop") |>
+  rowwise() |>
+  mutate(title = mean(c(start, end)))
+
+grid_data <- base_data
+grid_data$end <- grid_data$end[c(nrow(grid_data),
+                                 seq_len(nrow(grid_data) - 1))] + 1
+grid_data$start <- grid_data$start - 1
+grid_data <- grid_data[-1, ]
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(3,1)]
+okabe <- palette.colors(8, "Okabe-Ito")
+show_col(okabe)
+group_cols <- c("#009E73", "#56B4E9", "#F0E442", "#D55E00")
+
+d <- ggplot(data |> filter(observation != "delta"),
+            aes(x = source_country_iso3c)) +
+  geom_point(aes(x = as.factor(id), y = value,
+                 color = forcats::fct_rev(observation)),
+             size = 3, alpha = 0.7) +
+  scale_color_manual(values = custom_colors, name = "CITES status") +
+  new_scale_color() +
+  # Add the connecting segments between before/after points
+  geom_line(aes(x = as.factor(id), y = value,
+                group = source_country_iso3c, color = group),
+            #color = "gray50",
+            alpha = 0.8, linewidth = 0.8) +
+  scale_color_manual(values = group_cols) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 0, xend = start, yend = 0),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -2, xend = start, yend = -2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = 2, xend = start, yend = 2),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  geom_segment(data = grid_data,
+               aes(x = end, y = -4, xend = start, yend = -4),
+               colour = "grey", alpha = 1, linewidth = 0.3,
+               inherit.aes = FALSE) +
+  # Add text showing the value of vertical values
+  annotate("text", x = rep(max(data$id), 4), y = c(-4, -2, 0, 2),
+           label = c("-4", "-2", "0", "2"),
+           color = "grey", size = 4, angle = 0, fontface = "bold", hjust = 1) +
+  ylim(-5, 10) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 10),
+    axis.text = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    plot.margin = unit(rep(-1, 4), "cm")
+  ) +
+  coord_polar() +
+  # Add labels on top of each bar
+  geom_text(data = label_data,
+            aes(x = id, y = 1.7, label = source_country_iso3c, hjust = hjust),
+            color = "black", fontface = "bold", alpha = 0.6, size = 5,
+            angle = label_data$angle, inherit.aes = FALSE) +
+  # Add base line information
+  geom_segment(data = base_data,
+               aes(x = start, y = 0, xend = end, yend = 0),
+               colour = "black", alpha = 0.8, size = 0.2,
+               inherit.aes = FALSE) +
+  # Base text position adjusted from y = -18 to y = -0.8
+  geom_text(data = base_data, aes(x = title, y = 4, label = group),
+            hjust = c(0, 1, 1, 1), colour = "black",
+            alpha = 0.8, size = 4,
+            fontface = "bold", inherit.aes = FALSE)
+
+d
+library(ggnewscale)
+library(scales)
+library(jpeg)
+
+
+```
+
+
+
+
+
+```{r, fig4 country sp}
+
+data_sp
+data_country
+
+(risk_sp <- data_sp |>
+   filter(group %in% c("Started exports", "Above global trend")) |>
+   select(sciname, group))
+
+(iso_stopped <- data_country |>
+   filter(group == "Stopped exports") |>
+   distinct(source_country_iso3c))
+
+(risk_iso <- data_country |>
+   filter(group %in% c("Started exports", "Above global trend")) |>
+   select(source_country_iso3c, group) |>
+   unique())
+
+(sp_risk <- resid_all |>
+   filter(sciname %in% risk_sp$sciname &
+          !source_country_iso3c %in% iso_stopped$source_country_iso3c) |>
+   mutate(bef_af = case_when(listed == 0 ~ "before",
+                             listed == 1 ~ "after")) |>
+   #group_by(source_country_iso3c, sciname, year, bef_af) |>
+   #reframe(annual_sp = sum(annual_sp, na.rm = TRUE)) |>
+   mutate(source_country_iso3c = countrycode(origin = "iso3c",
+                                             destination = "country.name",
+                                             source_country_iso3c)))
+ggplot(sp_risk) +
+  geom_boxplot(aes(x = source_country_iso3c, y = annual_sp, fill = bef_af)) +
+  facet_wrap(~ sciname, scales = "free") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, vjust = 0.5, hjust=1))
+
+ggplot(sp_risk, aes(x = source_country_iso3c, y = annual_sp, fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, outlier.shape = NA,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 2, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1,
+                                              dodge.width = 0.9)) +
+  facet_wrap(~ sciname, scales = "free") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, vjust = 0.5, hjust = 1))
+
+
+ggsave(here("output", "01_figures", "fig5_iso_sp_risk.pdf"),
+       width = 10, height = 8, dpi = 600)
+
+(iso_risk <- resid_all |>
+   mutate(source_country_iso3c = countrycode(origin = "iso3c",
+                                             destination = "country.name",
+                                             source_country_iso3c)) |>
+   filter(source_country_iso3c %in% risk_iso$source_country_iso3c) |>
+   mutate(bef_af = case_when(listed == 0 ~ "before",
+                             listed == 1 ~ "after")))
+
+#ggplot(iso_risk, aes(x = sciname, y = annual_sp, fill = bef_af)) +
+  # Draw violins, but make them slightly wider to contain the points
+#  geom_violin(alpha = 0.3, position = position_dodge(width = 0.9)) +
+  # Use geom_jitter with position_jitterdodge
+  # This tells the points to dodge by the 'fill' aesthetic
+#  geom_jitter(aes(color = bef_af), # Keep color for clarity
+#              size = 2, 
+#              alpha = 0.5, 
+#              position = position_jitterdodge(
+#                jitter.width = 0.1,  # How much to jitter horizontally
+#                dodge.width = 0.9    # Match the dodge width of the violins
+#              )) +
+# Add points for better visualization of the median or mean if desired (optional)
+#  stat_summary(fun = median, geom = "point", shape = 17, size = 3, color = "black",
+#               position = position_dodge(width = 0.9)) +
+#  facet_wrap(~ source_country_iso3c, scales = "free") +
+#  theme_minimal() +
+#  theme(axis.text.x = element_text(angle = 60, vjust = 0.5, hjust=1))
+
+ggplot(iso_risk, aes(x = sciname, y = annual_sp, fill = bef_af)) +
+  geom_boxplot(alpha = 0.3, outlier.shape = NA, position = position_dodge(width = 0.9)) +
+  geom_jitter(aes(color = bef_af), size = 2, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.9)) +
+  facet_wrap(~ source_country_iso3c, scales = "free") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, vjust = 0.5, hjust = 1))
+
+all_risk <- sp_risk |> rbind(iso_risk) |> distinct()
+all_risk_jitter <- all_risk |> filter(annual_sp < 20000)
+
+risk_sp
+risk_iso
+
+custom_colors <- viridis(n = 4, option = "viridis")[c(3,1)]
+
+all_risk <- ggplot() +
+  geom_boxplot(data = all_risk,
+               aes(x = source_country_iso3c, y = annual_sp, fill = bef_af),
+               alpha = 0.3, outliers = FALSE,
+               position = position_dodge(width = 0.9)) +
+  geom_jitter(data = all_risk_jitter,
+              aes(x = source_country_iso3c, y = annual_sp, color = bef_af),
+              size = 2, alpha = 0.5,
+              position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.9)) +
+  scale_color_manual(values = custom_colors) +
+  scale_fill_manual(values = custom_colors) +
+  facet_wrap(~ sciname, scales = "free") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, vjust = 0.5, hjust=1))
+
+ggsave(here("output", "01_figures", "fig4_iso_sp_risk_boxplot.pdf"),
+       plot = all_risk, width = 10, height = 8, dpi = 600)
+
+
+```
+
+
+
+```{r, country_sp_plot}
+
+
+# Generate 7 discrete viridis colors
+timing_colors_viridis <- viridis(n = 3, option = "D")
+
+# Match to categories
+names(timing_colors_viridis) <- c(
+  "High Residuals",
+  "Middle",
+  "Low Residuals"
+)
+
+#### country-species combination ####
+
+deltas_df
+trade_residuals2 <- trade_residuals |>
+  select(year, source_country_iso3c, model, sciname, residuals, listed)
+
+production_residuals2 <- production_residuals |>
+  select(year, country_iso3_alpha, SciName, residuals, model, listed) |>
+  rename(source_country_iso3c = country_iso3_alpha,
+         sciname = SciName)
+names(production_residuals2)
+names(trade_residuals)
+
+country_residuals <- trade_residuals2 |>
+  rbind(production_residuals2) |>
+  group_by(model, listed) |>
+  mutate(category =
+           case_when(residuals >= quantile(residuals, 0.9)
+                     ~ "High Residuals",   # Top 10%
+                     residuals <= quantile(residuals, 0.1) ~
+                       "Low Residuals",   # Bottom 10%
+                     residuals < quantile(residuals, 0.9) &
+                       residuals > quantile(residuals, 0.1) ~ "Middle",
+                     TRUE ~ "NA")) |>
+  ungroup() |>
+  left_join(deltas_df, by = c("source_country_iso3c" = "country_iso3c"),
+            relationship = "many-to-many")
+names(country_residuals)
+country_residuals |> distinct(model)
+
+# Compute global min and max for residuals
+global_min <- min(country_residuals$residuals, na.rm = TRUE)
+global_max <- max(country_residuals$residuals, na.rm = TRUE)
+
+
+# Make sure midpoint is consistent
+midpoint_val <- 0
+# countries to look into - case == both, delta & delta_prodcution < 0
+# case == after only
+# both + delta > 0 & delta_prod < 0
+# both + delta < 0 & delta_prod > 0
+fig4_df <- country_residuals |>
+  filter(grepl("oth", case) & delta < 0 & delta_production < 0 |
+           grepl("oth", case) & delta < 0 & delta_production > 0 |
+           grepl("oth", case) & delta > 0 & delta_production < 0 |
+           grepl("after", case))
+
+iso3 <- fig4_df |>
+  group_by(source_country_iso3c, model) |>
+  count(source_country_iso3c) |>
+  filter(n > 1)
+
+names(fig4_df)
+
+iso3 |> filter(source_country_iso3c == "PLW")
+
+fig4_df2 <- fig4_df |>
+  filter(source_country_iso3c %in% iso3$source_country_iso3c)
+
+(fig_4 <- ggplot(fig4_df2 |>
+                   arrange(desc(case)),
+                 aes(x = residuals, y = sciname,
+                     color = category, shape = listed)) +
+   geom_point(size = 5, alpha = 0.7) +
+   scale_color_manual(values = timing_colors_viridis, #[c(2, 5, 7)],
+                      breaks = c("High Residuals", "Middle", "Low Residuals")) +
+   theme_minimal() +
+   theme(axis.text = element_text(size = 20),
+         axis.text.x = element_text(size = 20),
+         axis.title = element_text(size = 20, face = "bold"),
+         strip.text = element_text(size = 20),
+         legend.text = element_text(size = 20),
+         legend.title = element_blank()) +
+   facet_wrap(~ source_country_iso3c + model, scales = "free_y"))
+
+#save figure
+ggsave(here("output", "01_figures",
+            "fig4_country_sp_residuals_both_models.pdf"), plot = fig_4,
+       width = 40, height = 30, dpi = 600)
+
+ggsave(here("output", "01_figures",
+            "fig4_country_sp_residuals_both_models.png"), plot = fig_4,
+       width = 40, height = 30, dpi = 600)
+```

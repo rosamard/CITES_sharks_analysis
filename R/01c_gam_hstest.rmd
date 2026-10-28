@@ -1,0 +1,135 @@
+---
+title: "02d_gam_hstest"
+output: github_document
+---
+---
+title: "02_gam_data"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries}
+library(tidyverse)
+library(mgcv)
+library(gratia)
+library(janitor)
+library(here)
+library(countrycode)
+library(ggpubr)
+library(modelbased)
+library(RColorBrewer)
+library(lmtest)
+library(MuMIn)
+library(viridis)
+library(ggridges)
+library(rlang)
+library(corrplot)
+```            
+
+
+```{r load_data}
+
+(trade <- read_rds(here("output/artis_v2/hs_test", "trade_hs02_CITES_v2_april2026.rds")) |>
+   mutate(live_weight_t = as.numeric(total_lwe),
+          earliest_entry = as.numeric(earliest_entry),
+          source_country_iso3c_entry = as.numeric(source_country_entry),
+          red_list_category = as.factor(red_list_category),
+          earliest_entry = case_when(sciname == "raja" ~ NA,
+                                     sciname == "mobula" ~ 2013,
+                                     sciname == "mobula birostris" ~ 2013,
+                                     sciname == "mobula mobular" ~ 2013,
+                                     sciname == "lamna nasus" &
+                                       source_country_iso3c %in% c("FRA", "DNK",
+                                                                   "CYP", "GRC",
+                                                                   "PRT", "POL",
+                                                                   "ESP", "SWE",
+                                                                   "SVN", "FIN",
+                                                                   "LTU", "BEL",
+                                                                   "MLT", "ITA",
+                                                                   "NLD", "GBR",
+                                                                   "EST", "DEU",
+                                                                   "LVA", "IRL")
+                                     ~ 2012,
+                                     sciname == "lamna nasus" ~ 2013,
+                                     sciname == "sphyrna lewini" &
+                                       source_country_iso3c == "CRI" ~ 2012,
+                                     sciname == "sphyrna lewini" ~ 2013,
+                                     TRUE ~ earliest_entry)))
+
+# original unique country-species-year combinations
+trade |>
+  distinct(source_country_iso3c, sciname, year) |> 
+  nrow()
+
+View(head(trade))
+
+trade |> filter(!is.na(earliest_entry)) |>
+  select(source_country_iso3c, sciname, earliest_entry) |>
+  distinct() |>
+  group_by(sciname, source_country_iso3c) |>
+  filter(n() > 1) #no duplicates, all good
+
+#duplicated, entries changed to 
+#mobula - 2013
+#mobula birostris - 2013
+#mobula mobular - 2013
+#lamna nasus - France, Denmark, Cyprus, Greece, Portugal, Poland, Spain, Sweden, Slovenia
+#Finland, Lithuania, Belgium, Malta, Italy, Netherlands, United Kingdom of Great Britain and Northern Ireland
+#Estonia, Germany, Latvia, Ireland 2012
+#otherwise 2013
+#sphyrna lewini - costa rica 12; 2013
+
+reservations <- read_csv(here("output", "cites_reservations_elasmobranchii_check.csv")) |>
+  mutate(RESERVATION = as.numeric(RESERVATION),
+         RESERVATION_WITHDRAWAL = as.numeric(RESERVATION_WITHDRAWAL)) |>
+  filter(RESERVATION != 2023) |>
+  ungroup() |>
+  unique()
+
+(total_reservations <- read_rds(here("output", "cites_reservations_countries.rds")))
+
+#View(reservations |>
+#  group_by(sciname, iso3c) |> filter(n() > 1)) #all good now )
+reservations |> select(- c(grouped_sciname)) |> distinct(iso3c, sciname)
+reservations |> distinct(grouped_sciname, iso3c)
+
+reservations |> distinct(RESERVATION_WITHDRAWAL)
+names(reservations)
+
+total_exps <- read_rds(here("output/artis_v2/hs_test", "total_exports_hs02_sharks_by_country_year_v2.rds")) # nolint
+
+#production totals per country and year to use for the GAM dfs
+prod_totals_v2 <- read_rds(here("output", "prod_chondri_totals_ARTIS_v2april2026.rds")) # nolint
+
+#function to clean and prepare data for GAMS
+source(here("scripts", "prepare_gam_data.R"))
+```
+
+Prepare data for gam models with HS02 and HS12
+
+```{r gam_data}
+gam_trade <- prepare_gam_data(
+  df                = trade,
+  total_reservations = total_reservations,
+  production_totals = prod_totals_v2,
+  export_totals     = total_exps,
+  country_col       = sym("source_country_iso3c"),
+  sciname_col       = sym("sciname"),
+  year_col          = sym("year"),
+  weight_col        = sym("live_weight_t"),
+  taxa_entry_col    = "earliest_entry",
+  source_entry_col  = "source_country_entry",
+  iucn_stats_col    = "red_list_category"
+)
+gam_trade |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+gam_trade |> filter(listed == 0, grepl("lamna", sciname), year_entry > 0) #reservations and listed look correct
+
+
+#write_rds(gam_trade, here("output/artis_v2/hs_test", "gam_trade_hs02.rds"))
+
+```

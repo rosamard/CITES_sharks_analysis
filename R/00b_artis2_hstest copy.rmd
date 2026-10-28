@@ -1,0 +1,305 @@
+---
+title: "00b_artis2_hstest"
+output: github_document
+---
+
+```{r libraries, message=FALSE}
+library(tidyverse)
+library(janitor)
+library(here)
+library(countrycode)
+library(arrow)
+library(ggpubr)
+library(viridis)
+```
+## chondri
+This code imports a list of scientific names for chondrichthyes (sharks, rays, and chimeras) present in ARTIS files for the isscaap groups that correspond to shark, rays, skates and chimaeras.
+It filters the data to include only unique entries and selects relevant columns: `sciname`, `genus`, and `family`.
+The resulting data frame is stored in the variable `chondri`.
+The "sciname.csv" file was obtained from the ARTIS metadata files.
+```{r chondri, echo=FALSE}
+#list of scinames in chondrichthyes (shark, rays and chimeras isscaap group category in ARTIS data) # nolint
+#include elasmobranchii class, as some scinames seem to have superclass NA 
+(chondri <- read_csv(here("data", "artis_v2","attribute_tables" , "sciname.csv")) |>
+   filter(superclass == "chondrichthyes" | class == "elasmobranchii") |>
+   select(sciname, genus, family, isscaap) |>
+   unique())
+
+names(chondri)
+chondri |> filter(sciname %in% c("elasmobranchii", "rajiformes", "carcharhiniformes", "chimaeriformes", "lamniformes"))
+chondri |> filter(is.na(family)) |> distinct(sciname)
+```
+
+
+```{r import_ARTIS_files, echo=FALSE}
+#load data
+# Open the Parquet dataset with HS code versions 2002 (does not read it into memory)
+artis_ds <- open_dataset(here("output", "artis_v2", "artis_v2_hs12.parquet"))
+
+# Load into memory
+artis_df <- artis_ds |>
+  collect()
+
+#check if single sciname has more than one path
+chondri |> group_by(sciname) |> filter(n() > 1) |> select(sciname, genus, family)
+#nope
+
+#might be able to manually filter since I already have the HS codes for each year
+artis_filtered <- artis_df |>
+  left_join(chondri, by = "sciname") |>
+  #filter out those that are not chondrichthyes
+  filter(sciname %in% chondri$sciname | sciname %in% chondri$genus |
+           sciname %in% chondri$family)
+
+artis_filtered |> group_by_all() |> filter(n() > 1)
+
+#write_rds(artis_filtered,
+#          here("output/artis_v2/hs_test", "chondri_hs12_trade_ARTIS_v2_april2026.rds"))
+```
+
+load data for analyses
+```{r, load data}
+(cites_countries <- read_rds(here("output", "cites_countries_history.rds")))
+(reservations <- read_rds(here("output", "cites_reservations_countries.rds")))
+
+(reservations_elas<- read_rds(here("output", "cites_reservations_elasmobranchii.rds")))
+
+(cites_dat <- read_rds(here("output",
+                            "cites_listings_history_elasmobranchii.rds")))
+
+(trade <- read_rds(here("output/artis_v2/hs_test",
+                        "chondri_hs12_trade_ARTIS_v2_april2026.rds")))
+
+(production_v2 <- read_rds(here("output", "chondri_prod_ARTIS_v2april2026.rds")))
+
+(prod_totals <- read_rds(here("output", "prod_chondri_totals_ARTIS_v2april2026.rds")))
+```
+
+
+```{r trade}
+#total exports of sharks as offset
+total_exps <- trade |>
+  group_by(source_country_iso3c, year) |>
+  reframe(total_exp = sum(live_weight_t))
+
+#write_rds(total_exps,
+#          here("output/artis_v2/hs_test", "total_exports_hs12_sharks_by_country_year_v2.rds"))
+
+trade |> filter(dom_source == "foreign" & source_country_iso3c == exporter_iso3c) |> distinct(source_country_iso3c)
+#there are transactions that are classified as "foreign" but have the same source_country and exporter; so taking the first step
+#of trade source -> exporter or exporter -> importer where the pair is different. 
+
+#for trade, keep first step of export
+(source <- trade |>
+   filter(source_country_iso3c != exporter_iso3c) |>
+   select(- importer_iso3c) |>
+   rename(importer_iso3c = exporter_iso3c))
+source |> group_by_all() |> filter(n() > 1)
+# some duplicated rows after this step
+
+(exporter <- trade |>
+   filter(source_country_iso3c == exporter_iso3c) |>
+   select(-exporter_iso3c))
+exporter |> group_by_all() |> filter(n() > 1)
+
+trade_b <- rbind(source, exporter) |>
+  group_by(source_country_iso3c, importer_iso3c, hs6, dom_source, sciname, habitat, method, hs_version, year, genus, family, isscaap) |>
+  reframe(total_lwe = sum(live_weight_t))
+#grouping since some transactions between countries happened more than once a year and gave me duplicates later
+trade_b |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+cites_dat_clean <- cites_dat |>
+  unique() |>
+  filter(entry < 2020)
+
+#no duplicated rows
+cites_dat |> group_by_all() |> filter(n() > 1)
+
+trade_b |> filter(sciname %in% cites_dat$all_scinames) |> distinct(sciname)
+#there are 24 species that are traded and have been listed under CITES wiht HS 02
+#including raja (which would be mobula)
+#23 spewcies (no raja) with HS 12
+
+#join trade data
+join_trade <-  trade_b |>
+  filter(source_country_iso3c != "NEI", importer_iso3c != "NEI") |>
+  ## ---- species-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry) |> unique(),
+    by = c("sciname" = "all_scinames"),
+    relationship = "many-to-many"
+  ) |>
+  ## ---- genus-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry) |> unique(),
+    by = c("genus" = "all_scinames"),
+    relationship = "many-to-many",
+    suffix = c("", "_genus")
+  ) |>
+  ## ---- family-level CITES join
+  left_join(
+    cites_dat_clean |> select(all_scinames, entry),
+    by = c("family" = "all_scinames"),
+    relationship = "many-to-many",
+    suffix = c("", "_family")
+  ) |>
+  mutate(entry_genus = case_when(sciname %in% c("raja brachyura", "raja clavata",
+                       "raja montagui", "raja undulata", "raja microocellata",
+                       "raja miraletus", "raja asterias", "raja polystigma", "raja radula") ~ NA,
+                       TRUE ~ entry_genus)) |>
+  distinct()
+
+# check if there are duplicated rows
+join_trade |>
+  group_by_all() |>
+  filter(n() > 1) |>
+  ungroup()
+#no duplicated rows but duplicated entries
+join_trade |> 
+  filter(grepl("raja ", sciname), !is.na(entry_genus)) |>
+  distinct(sciname, entry_genus)
+
+join_trade_b <- join_trade |>
+#View(join_trade |> filter(!is.na(entry)) |> group_by(sciname, entry) |> filter(n() >1) |> distinct(sciname, entry) |> arrange(sciname))
+  #three sp - c. longimanus, c. carcharias and
+  #c. maximus were listed at different times
+  mutate(entry = case_when(sciname == "carcharhinus longimanus" ~ "2015",
+                           sciname == "carcharodon carcharias" &
+                             source_country_iso3c != "AUS" ~ "2001",
+                           sciname == "cetorhinus maximus" &
+                             source_country_iso3c != "GBR" ~ "2000",
+                          sciname == "sphyrna lewini" &
+                            source_country_iso3c == "CRI" ~ "2013",
+                          sciname == "sphyrna mokarran" ~ "2014",
+                          sciname == "sphyrna zygaena" ~ "2014",
+                           TRUE ~ entry)) |>
+  #correct the entry dates for these species
+  mutate(
+    earliest_entry = pmin(
+      entry,
+      entry_genus,
+      entry_family,
+      na.rm = TRUE
+    )
+  ) |> select(-entry) |>
+  ## filter out ornamental and flour unfit for human consumption
+  filter(!grepl("3011|2301", hs6)) |>
+  distinct()
+
+join_trade_b |>
+  group_by_all() |>
+  filter(n() > 1) |>
+  ungroup()
+
+join_trade_c <- join_trade_b |>
+  left_join(
+    cites_countries |> select(country_iso3c, entry) |> distinct(),
+    by = c("source_country_iso3c" = "country_iso3c")
+  ) |>
+  rename(source_country_entry = entry) |>
+  left_join(reservations,
+  by = c("source_country_iso3c" = "iso3c"), relationship = "many-to-many") |>
+  left_join(reservations_elas |> select(-grouped_sciname),
+  by = c("source_country_iso3c" = "iso3c", "sciname"), relationship = "many-to-many")
+
+join_trade_d <- join_trade_c |>
+  group_by(source_country_iso3c, importer_iso3c, hs6, dom_source, sciname,
+           habitat, method, hs_version, year, genus, family, isscaap,
+           total_lwe, earliest_entry, source_country_entry, reservations) |>
+  summarise(
+    has_reservation = any(
+      !is.na(RESERVATION) &
+      as.integer(RESERVATION) <= year &
+      (is.na(RESERVATION_WITHDRAWAL) | 
+       as.integer(RESERVATION_WITHDRAWAL) >= year)
+    ),
+    .groups = "drop"
+  )
+
+join_trade_d |> filter(!is.na(reservations), has_reservation != "FALSE") |> select(source_country_iso3c, sciname, reservations, has_reservation, year) |> distinct()
+
+join_trade_d |> group_by_all() |> filter(n() > 1)
+
+```
+
+```{r, IUCN status}
+#include IUCN red list status
+source("scripts/get_iucn_history_new.R")
+key <- read_lines(here("data", "key.txt"))
+library(rredlist)
+
+unique_species <- join_trade_d %>%
+  distinct(sciname) %>%
+  filter(str_count(sciname, "\\S+") >= 2) %>%
+  mutate(history = map(sciname, get_iucn_history, key = key)) %>%
+  unnest(history)
+
+unique_species_clean <- unique_species |>
+  mutate(year_published = as.integer(year_published),
+         red_list_category = case_when(
+           sciname == "dalatias licha" & year_published == 1996 ~ "NT",
+           sciname == "cephaloscyllium isabella" ~ "LC", #in IUCN as Cephaloscyllium isabellum
+           sciname == "leucoraja erinaceus" ~ "EN", #in IUCN as leucoraja erinacea
+           sciname == "centrophorus lusitanicus" ~ "EN", #centrophorus granulosus in IUCN
+           TRUE ~ red_list_category
+         ),
+         year_published = case_when(
+          sciname == "cephaloscyllium isabella" ~ 2020, #in IUCN as Cephaloscyllium isabellum
+           sciname == "leucoraja erinaceus" ~ 2020, #in IUCN as leucoraja erinacea
+           #in 2009 as NT
+           sciname == "centrophorus lusitanicus" ~ 2020, #centrophorus granulosus in IUCN
+           TRUE ~ year_published)) |>
+  add_row(sciname = "leucoraja erinaceus", red_list_category = "NT", year_published = 2009) 
+
+unique_species |> distinct(red_list_category)
+unique_species_clean |> filter(is.na(red_list_category))
+
+# All possible combinations of years
+years <- tibble(year = sort(unique(join_trade$year)))
+
+# For each species, assign category valid for each trade year
+iucn_time_aligned <- unique_species |>
+  select(- scientific_name) |>
+  group_by(sciname) |>
+  arrange(year_published) |>
+  tidyr::complete(year_published = years$year) |>   # create full year sequence
+  tidyr::fill(red_list_category, .direction = "down") |> # fill forward
+  #the status for the years after listing are filled with the same category
+  ungroup() |>
+  mutate(red_list_category = case_when(sciname == "dalatias licha" & year_published == 1996 ~ "VU",
+                                  TRUE ~ red_list_category)) |>
+  unique()
+
+iucn_time_aligned |> distinct(red_list_category)
+
+iucn_time_aligned |> group_by(sciname, year_published) |> filter(n() >1)
+#dalatias licha  was listed twice in 1996, NT and VU.
+# precautionary principle, keep VU.
+#then no duplicates
+
+head(join_trade)
+```
+
+```{r join IUCN and trade}
+join_trade_d |>
+  group_by(year, source_country_iso3c, sciname) |>
+  summarise(n_reservation_vals = n_distinct(has_reservation), .groups = "drop") |>
+  filter(n_reservation_vals > 1)
+# sanity check to see if in the aggregation first(listed) and first(has_reservation)
+#assume these don't vary within a (year, country, sciname) group.
+# should be true given how join_trade_c was built
+#all good
+join_trade_iucn <- join_trade_d |>
+  left_join(iucn_time_aligned, by = c("sciname", "year" = "year_published"))
+
+join_trade_iucn |> group_by_all() |> filter(n() > 1)
+#no duplicates
+
+#write_rds(join_trade_iucn,
+#          here("output/artis_v2/hs_test", "trade_hs12_CITES_v2_april2026.rds"))
+
+```
+
+HS02 and HS12 data cleaned and wrangled. 
+Now rerun the DiD and gam analyses

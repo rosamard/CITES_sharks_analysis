@@ -1,0 +1,349 @@
+---
+title: "02b_did_clean"
+output: github_document
+---
+
+```{r setup, message=FALSE}
+library(here)
+library(readr)
+library(fixest)
+library(tidyverse)
+library(MatchIt)
+```
+
+## Data preparation
+This code prepares the data and runs the DiD analysis
+```{r load_data}
+gam_df_trade <- read_rds(here("output", "gam_trade_v2.rds"))
+gam_df_trade |> filter(CITES == "Yes") |> distinct(sciname)
+gam_df_trade |> group_by(sciname) |> summarise(total = sum(annual_sp)) |> arrange(desc(total))
+# Higher taxonomic levels and species with insufficient pre-listing data
+# mobula and rhincodon typus appear only after their listing year
+# prionace glauca excluded: dominant volume obscures
+# trends among other species
+exclude_taxa <- c("elasmobranchii", "rajiformes", "squalidae",
+                  "squatinidae", "myliobatidae", "rajidae", "dasyatidae",
+                  "carcharhiniformes", "lamniformes", "callorhinchidae",
+                  "rhincodon typus", "mobula", "prionace glauca") 
+```
+
+## Matching
+
+Nearest-neighbour propensity score matching with caliper to select comparable
+never-listed control species based on pre-listing export and production volume.
+
+```{r matching}
+# Species-level listing year
+species_listing_year <- gam_df_trade |>
+  filter(CITES == "Yes") |>
+  group_by(sciname) |>
+  reframe(listing_year = min(year[listed == 1], na.rm = TRUE))
+
+# Species-level baseline (pre-listing period only)
+baseline <- gam_df_trade |>
+  left_join(species_listing_year, by = "sciname") |>
+  mutate(listing_year = ifelse(is.na(listing_year), Inf, listing_year)) |>
+  filter(year < listing_year) |>
+  group_by(sciname) |>
+  summarise(
+    n_years          = n_distinct(year),
+    mean_exp_baseline = mean(annual_sp, na.rm = TRUE),
+    iucn_status      = first(iucn_status),
+    prod_total       = mean(prod_total, na.rm = TRUE),
+    ever_listed      = as.integer(first(CITES) == "Yes")
+  ) |>
+  filter(!sciname %in% exclude_taxa)
+
+# Caliper matching on propensity score (GLM)
+# caliper = 0.1 SD enforces close matches; ratio = 3 maximises control pool
+match_out <- matchit(
+  ever_listed ~ mean_exp_baseline + prod_total,
+  data        = baseline,
+  method      = "nearest",
+  distance    = "glm",
+  ratio       = 3,
+  caliper     = 0.1,
+  std.caliper = TRUE
+)
+
+summary(match_out)
+
+#Call:
+#matchit(formula = ever_listed ~ mean_exp_baseline + prod_total, 
+#    data = baseline, method = "nearest", distance = "glm", caliper = 0.1, 
+#    std.caliper = TRUE, ratio = 3)
+
+#Summary of Balance for All Data:
+#                  Means Treated Means Control Std. Mean Diff. Var. Ratio
+#distance                 0.1345        0.0982          0.2532    16.8644
+#mean_exp_baseline      289.2296      150.8555          0.2280     2.8325
+#prod_total           24817.5487    17749.1001          0.3230     3.2618
+#                  eCDF Mean eCDF Max
+#distance             0.1176   0.2713
+#mean_exp_baseline    0.1319   0.2538
+#prod_total           0.1083   0.2507
+
+#Summary of Balance for Matched Data:
+#                  Means Treated Means Control Std. Mean Diff. Var. Ratio
+#distance                 0.1037        0.1034          0.0024     1.0602
+#mean_exp_baseline      175.5311       90.2782          0.1404     2.5368
+#prod_total           20562.5100    21650.7288         -0.0497     1.1043
+#                  eCDF Mean eCDF Max Std. Pair Dist.
+#distance             0.0089   0.0833          0.0065
+#mean_exp_baseline    0.1028   0.2333          0.3208
+#prod_total           0.0312   0.1333          0.1338
+
+#Sample Sizes:
+#          Control Treated
+#All           185      21
+#Matched        60      20
+#Unmatched     125       1
+#Discarded       0       0
+
+plot(match_out, type = "density")
+```
+
+Distance is essentially perfectly balanced (SMD 0.25 → 0.0024, variance ratio 1.06)
+prod_total is excellent (SMD 0.32 → -0.05, variance ratio 1.10)
+mean_exp_baseline is acceptable (SMD 0.23 → 0.14, 2.54 ratio) — not perfect but well within the 
+conventional 0.25 threshold 
+
+Lose 1 treated species (20/21 matched) and 125 controls (out of 185) are unmatched —
+both expected and fine given the caliper constraint.
+This is a reasonable trade-off for the much tighter balance.
+
+
+## Build species-year panel
+
+Aggregate to species-year level, keeping country-level `listed` status intact:
+a species-year is split into listed and unlisted rows depending on whether
+the protection was actually in effect for each exporting country
+(accounting for CITES membership, listing and reservations).
+
+```{r build_panel}
+matched_weights <- match.data(match_out) |>
+  select(sciname, weights, subclass)
+
+species_panel <- gam_df_trade |>
+  filter(sciname %in% matched_weights$sciname,
+         !sciname %in% exclude_taxa) |>
+  group_by(sciname, year, listed) |>
+  summarise(
+    annual_sp   = sum(annual_sp, na.rm = TRUE),
+    CITES       = first(CITES),
+    iucn_status = first(iucn_status),
+    .groups     = "drop"
+  ) |>
+  left_join(matched_weights, by = "sciname")
+```
+
+## Parallel trends
+
+```{r parallel_trends}
+species_panel |>
+  group_by(CITES, year) |>
+  summarise(mean_exp = mean(annual_sp), .groups = "drop") |>
+  ggplot(aes(x = year, y = mean_exp, colour = CITES)) +
+  geom_line() +
+  geom_vline(xintercept = 2013, linetype = "dashed",
+             colour = "grey50") +
+  labs(x = NULL, y = "Mean export volume (t)", colour = NULL) +
+  theme_minimal()
+
+```
+
+Formal pre-trend test: year × treatment interactions before the reference
+year (2013). Coefficients close to zero indicate no differential pre-trend.
+
+```{r parallel_trends_test}
+
+pre_trends <- feols(
+  annual_sp ~ i(year, CITES == "Yes") | year,
+  data    = species_panel |> filter(listed == 0),
+  weights = ~weights,
+  cluster = ~sciname
+)
+
+iplot(pre_trends,
+      main = "Pre-listing trends: Listed vs Unlisted",
+      xlab = "Year",
+      ylab = "Difference in exports (listed vs unlisted)")
+
+
+pre_trends <- feols(
+  annual_sp ~ i(year, CITES == "Yes", ref = "2012") | year,
+  data    = species_panel |> filter(listed == 0),
+  weights = ~weights,
+  cluster = ~sciname
+)
+
+iplot(
+  pre_trends,
+  main = "Pre-listing export trends: Listed vs Unlisted",
+  xlab = "Year",
+  ylab = "Difference in mean exports (listed vs unlisted)"
+)
+
+```
+
+```{r, parallel_trends_event}
+# Assign listing year to control species based on matched treated species
+listing_year_by_subclass <- matched_weights |>
+  left_join(species_panel |> distinct(sciname, CITES), by = "sciname") |>
+  left_join(species_listing_year, by = "sciname") |>
+  group_by(subclass) |>
+  mutate(subclass_listing_year = listing_year[CITES == "Yes"][1]) |>
+  ungroup() |>
+  select(sciname, subclass, subclass_listing_year)
+
+# Build event-time panel
+event_panel <- species_panel |>
+  left_join(listing_year_by_subclass, by = c("sciname", "subclass")) |>
+  mutate(
+    time_to_listing = year - subclass_listing_year
+  ) |>
+  filter(!is.na(time_to_listing))
+
+# check how many species contribute at each event time
+View(event_panel |>
+  filter(CITES == "Yes") |>
+  group_by(time_to_listing) |>
+  summarise(n_species = n_distinct(sciname)))
+
+event_panel <- event_panel |>
+  filter(time_to_listing <= 0) 
+
+# Event-study regression: difference between listed and unlisted
+# by years relative to listing, ref = -1 (year before listing)
+event_study <- feols(
+  annual_sp ~ i(time_to_listing, CITES == "Yes"),
+  data    = event_panel,
+  weights = ~weights,
+  cluster = ~sciname
+)
+
+summary(event_study)
+
+# Plot: coefficients are the listed vs unlisted difference at each event time
+iplot(
+  event_study,
+  main = "Export difference: listed vs unlisted relative to listing year",
+  xlab = "Years relative to listing",
+  ylab = "Difference in exports (t)"
+)
+
+abline(v = 0, lty = 2, col = "grey50")
+```
+
+ summary(event_study)
+OLS estimation, Dep. Var.: annual_sp
+Observations: 1,492
+Weights: weights
+Standard-errors: Clustered (sciname) 
+                                      Estimate Std. Error   t value   Pr(>|t|)
+(Intercept)                          557.69008    154.265  3.615144 0.00052660
+time_to_listing::-10:CITES == "Yes"  332.43157    426.470  0.779496 0.43801674
+time_to_listing::-9:CITES == "Yes"   399.92507    557.006  0.717991 0.47488068
+time_to_listing::-8:CITES == "Yes"   823.00282    723.068  1.138210 0.25847302
+time_to_listing::-7:CITES == "Yes"   247.90356    430.051  0.576451 0.56594930
+time_to_listing::-6:CITES == "Yes"   324.84335    516.659  0.628739 0.53133401
+time_to_listing::-5:CITES == "Yes"   827.02407    584.513  1.414894 0.16102935
+time_to_listing::-4:CITES == "Yes"   823.45513    582.988  1.412474 0.16173789
+time_to_listing::-3:CITES == "Yes"   308.15320    448.348  0.687308 0.49390149
+time_to_listing::-2:CITES == "Yes"   448.08104    474.066  0.945187 0.34744536
+time_to_listing::-1:CITES == "Yes"   475.80257    417.541  1.139535 0.25792359
+time_to_listing::0:CITES == "Yes"    211.04920    334.137  0.631624 0.52945607
+time_to_listing::1:CITES == "Yes"     30.33116    282.031  0.107546 0.91462886
+time_to_listing::2:CITES == "Yes"      8.74776    277.488  0.031525 0.97493055
+time_to_listing::3:CITES == "Yes"      5.40928    271.065  0.019956 0.98412908
+time_to_listing::4:CITES == "Yes"   -194.17856    222.738 -0.871779 0.38597093
+time_to_listing::5:CITES == "Yes"    -80.03121    310.724 -0.257564 0.79741342
+time_to_listing::6:CITES == "Yes"   -534.76240    154.434 -3.462732 0.00086622
+time_to_listing::7:CITES == "Yes"   -526.24049    154.723 -3.401177 0.00105511
+time_to_listing::8:CITES == "Yes"   -529.55852    154.834 -3.420176 0.00099302
+time_to_listing::9:CITES == "Yes"   -485.73597    161.510 -3.007463 0.00353213
+time_to_listing::10:CITES == "Yes"  -404.39106    176.408 -2.292362 0.02454634
+                                       
+(Intercept)                         ***
+time_to_listing::-10:CITES == "Yes"    
+time_to_listing::-9:CITES == "Yes"     
+time_to_listing::-8:CITES == "Yes"     
+time_to_listing::-7:CITES == "Yes"     
+time_to_listing::-6:CITES == "Yes"     
+time_to_listing::-5:CITES == "Yes"     
+time_to_listing::-4:CITES == "Yes"     
+time_to_listing::-3:CITES == "Yes"     
+time_to_listing::-2:CITES == "Yes"     
+time_to_listing::-1:CITES == "Yes"     
+time_to_listing::0:CITES == "Yes"      
+time_to_listing::1:CITES == "Yes"      
+time_to_listing::2:CITES == "Yes"      
+time_to_listing::3:CITES == "Yes"      
+time_to_listing::4:CITES == "Yes"      
+time_to_listing::5:CITES == "Yes"      
+time_to_listing::6:CITES == "Yes"   ***
+time_to_listing::7:CITES == "Yes"   ** 
+time_to_listing::8:CITES == "Yes"   ***
+time_to_listing::9:CITES == "Yes"   ** 
+time_to_listing::10:CITES == "Yes"  *  
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+RMSE: 1,254.3   Adj. R2: 0.014538
+
+
+
+
+## DiD model
+
+```{r did}
+did_matched <- feols(
+  annual_sp ~ listed | year,
+  data    = species_panel,
+  weights = ~weights,
+  cluster = ~sciname
+)
+summary(did_matched)
+#Standard-errors: Clustered (sciname) 
+#       Estimate Std. Error   t value Pr(>|t|) 
+#listed -227.081    190.237 -1.19368  0.23618 
+
+did_matched <- feols(
+  annual_sp ~ listed,
+  data    = species_panel,
+  weights = ~weights,
+  cluster = ~sciname
+)
+
+summary(did_matched)
+#Standard-errors: Clustered (sciname) 
+#            Estimate Std. Error   t value   Pr(>|t|)
+#(Intercept)  647.814    147.832  4.38211 3.5782e-05 ***
+#listed      -213.677    175.975 -1.21425 2.2827e-01    
+```
+
+
+```{r, tables}
+
+etable(
+  feols(annual_sp ~ listed, data = species_panel,
+        weights = ~weights, cluster = ~sciname),
+  feols(annual_sp ~ listed | year, data = species_panel,
+        weights = ~weights, cluster = ~sciname),
+  headers = c("No FE", "Year FE")
+)
+```
+                  feols(annual_s.. feols(annual..
+                           No FE        Year FE
+Dependent Var.:        annual_sp      annual_sp
+                                               
+Constant        647.8*** (147.8)               
+listed            -213.7 (176.0) -227.1 (190.2)
+Fixed-Effects:  ---------------- --------------
+year                          No            Yes
+_______________ ________________ ______________
+S.E.: Clustered      by: sciname    by: sciname
+Observations               1,492          1,492
+R2                       0.00249        0.00990
+Within R2                     --        0.00249
+---
+Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1

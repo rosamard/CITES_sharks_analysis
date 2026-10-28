@@ -1,0 +1,630 @@
+---
+title: "03_run_models"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries}
+library(tidyverse)
+library(mgcv)
+library(gratia)
+library(janitor)
+library(here)
+library(countrycode)
+library(ggpubr)
+library(modelbased)
+library(RColorBrewer)
+library(lmtest)
+library(MuMIn)
+library(viridis)
+library(ggridges)
+library(corrplot)
+```
+
+
+```{r trade gam}
+(gam_df_trade <- read_rds(here("output", "gam_trade_v2.rds")))
+gam_df_trade |> filter(has_reservation == "TRUE") |> distinct(source_country_iso3c, sciname, year_entry)
+gam_df_trade |> filter(has_reservation == "TRUE") |> distinct(source_country_iso3c, sciname, year_entry) |> filter(year_entry > 3)
+
+gam_df_trade |> filter(grepl("prist", sciname)) |> distinct(sciname, listed)
+
+gam_df_trade |> distinct(source_country_iso3c)
+gam_df_trade |> filter(CITES == "Yes") |> distinct(sciname)
+#23 species, genus
+
+# Filter and prep
+(gam_df_CITES <- gam_df_trade |>
+   filter(CITES == "Yes") |>
+   mutate(across(c(listed, member, source_country_iso3c, sciname, iucn_status),
+                 as.factor)))
+
+#several countries have only one data point either before or after, remove
+iso3 <- gam_df_CITES |>
+  group_by(source_country_iso3c) |>
+  count(source_country_iso3c) |>
+  filter(n > 1)
+
+#Guatemala and Ukrain had only one export transaction, so filter out
+gam_df_CITESb <- gam_df_CITES |>
+  filter(source_country_iso3c %in% iso3$source_country_iso3c) |>
+  mutate(iucn_status =
+           case_when(is.na(iucn_status) ~ "NL",
+                     iucn_status == "LR/nt" ~ "NT",
+                     iucn_status == "LR/lc" ~ "LC",
+                     iucn_status == "LR/cd" ~ "CD",
+                     TRUE ~ iucn_status))
+
+# Check correlation of numeric variables
+numeric_vars <- model.matrix(~ listed + member + reservations + prod_total + total_exp + iucn_status +
+                               year_entry + year, data = gam_df_CITESb)[, -1]
+cor_matrix <- cor(numeric_vars)
+corrplot(cor_matrix, addCoef.col = "black", diag = FALSE, type = "lower",
+         method = "color", colors = c("red", "white", "blue"))
+
+# Plot response distribution
+#ggplot(gam_df_CITESb, aes(x = annual_sp)) +
+#  geom_histogram(binwidth = 3, fill = "blue", alpha = 1) +
+#  theme_minimal() #+
+
+#ggsave(here("output", "02_sup_figures", "histogram_trade_response.png"),
+#         width = 8, height = 6)
+
+```
+
+```{r}
+
+gam_df_trade |> distinct(iucn_status, sciname) |> group_by(iucn_status) |>
+  summarise(n_species = n_distinct(sciname))
+# A tibble: 10 × 2
+ #  iucn_status n_species
+ #  <fct>           <int>
+# 1 CR                 14
+# 2 DD                 31
+# 3 EN                 38
+# 4 LC                 46
+# 5 LR/cd               3
+# 6 LR/lc               5
+# 7 LR/nt              20
+# 8 NT                 53
+# 9 VU                 60
+#10 NA                140
+
+#latest iucn listing
+gam_df_trade |>
+  filter(CITES == "Yes") |>
+  group_by(sciname) |>
+  slice_max(year, with_ties = FALSE) |>
+  ungroup() |>
+  select(sciname, iucn_status) |>
+  group_by(iucn_status) |>
+  summarise(n_species = n_distinct(sciname))
+#iucn_status n_species
+#  <fct>           <int>
+#1 CR                  5
+#2 EN                  6
+#3 VU                  8
+#4 NA                  4
+
+gam_df_CITES2 <- gam_df_CITESb
+
+gam_df_CITES2$iucn_status <- relevel(factor(gam_df_CITES2$iucn_status, ordered = FALSE), ref = "NL")
+
+gam_df_CITES2 |> distinct(sciname)
+#23 species
+gam_df_CITES2 |> distinct(source_country_iso3c)
+#64 countries
+```
+
+Global model 
+```{r global_model}
+#Fit the global GAM model
+global_model_offset <- gam(
+  annual_sp ~ reservations + member + listed + prod_total +
+  iucn_status + s(year) + s(year_entry, by = listed) + offset(log(total_exp)),
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2,
+  method = "ML",
+  na.action = na.fail
+)
+
+#Model diagnostics
+summary(global_model_offset)
+gam.check(global_model_offset)
+draw(global_model_offset, residuals = TRUE)
+
+# Model selection using dredge
+model_selection_offset <- dredge(global_model_offset, rank = "AIC")
+
+View(head(model_selection_offset, 15))
+model_df <- model_selection_offset |> slice(1:15)
+
+#write csv with first 15 models for sup table
+#write_csv(as.data.frame(model_df),
+#          here("output", "03_tables/artis_v2",
+#               "sup_table6_model_selection_offset_trade.csv"))
+
+#Extract best model (lowest AIC) and lowest number of parameters
+best_model_a <- get.models(model_selection_offset, subset = 1)[[1]]
+#annual_sp ~ iucn_status + member + prod_total + reservations +
+    #s(year_entry, by = listed) + s(year) + offset(log(total_exp)) +
+    #1
+draw(best_model_a, residuals = TRUE)
+```
+
+```{r best model a}
+
+best_model_a <- gam(
+  annual_sp ~ iucn_status + member + prod_total + reservations +
+    s(year_entry, by = listed) + s(year) + offset(log(total_exp)) +
+    1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2,
+  method = "ML",
+  na.action = na.fail
+)
+
+summary(best_model_a)
+
+#Parametric coefficients:
+#                Estimate Std. Error t value Pr(>|t|)    
+#(Intercept)   -1.878e+00  3.752e-01  -5.005 6.09e-07 ***
+#iucn_statusCR -7.887e-01  3.698e-01  -2.132   0.0331 *  
+#iucn_statusDD -2.879e+00  3.565e-01  -8.078 1.12e-15 ***
+#iucn_statusEN -4.258e-01  2.556e-01  -1.666   0.0958 .  
+#iucn_statusLC  1.465e+00  3.673e-01   3.989 6.87e-05 ***
+#iucn_statusNT -1.594e-02  1.871e-01  -0.085   0.9321    
+#iucn_statusVU -2.688e-01  1.661e-01  -1.618   0.1058    
+#member1       -5.901e-01  3.361e-01  -1.756   0.0793 .  
+#prod_total    -2.332e-05  2.264e-06 -10.303  < 2e-16 ***
+#reservations   7.434e-02  1.303e-02   5.704 1.35e-08 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#Approximate significance of smooth terms:
+#                        edf Ref.df      F p-value    
+#s(year_entry):listed0 5.382  6.151  9.719  <2e-16 ***
+#s(year_entry):listed1 4.838  5.373  9.901  <2e-16 ***
+#s(year)               6.223  7.434 13.923  <2e-16 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#R-sq.(adj) =  -1.29   Deviance explained =   17%
+#-ML =  10445  Scale est. = 5.3714    n = 2027
+names(best_model_a)
+draw(best_model_a, residuals = TRUE)
+plot(best_model_a, pages = 1, ncol = 2, all.terms = TRUE)
+```
+
+```{r, global model b}
+#with total exported volume as a covariate
+
+global_model_b <- gam(
+  annual_sp ~ reservations + member + listed + prod_total + total_exp +
+    iucn_status + s(year) + s(year_entry, by = listed),
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2,
+  method = "ML",
+  na.action = na.fail
+)
+
+model_selection_b <- dredge(global_model_b, rank = "AIC")
+
+#best model without offset
+View(head(model_selection_b, 15))
+
+best_model_b <- get.models(model_selection_b, subset = 1)[[1]]
+
+draw(best_model_b, residuals = TRUE)
+
+model_df2 <- model_selection_b |> slice(1:15)
+
+#write_csv(as.data.frame(model_df2),
+#          here("output", "03_tables/artis_v2",
+#               "sup_table6b_model_selection_no_offset_trade.csv"))
+
+summary(best_model_b)
+#annual_sp ~ iucn_status + member + prod_total + reservations +
+   #s(year_entry, by = listed) + s(year) + total_exp + 1
+```
+
+```{r best model b}
+best_model_no_offset <- gam(annual_sp ~ iucn_status + member + prod_total + reservations + 
+  s(year_entry, by = listed) + s(year) + total_exp + 1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2,
+  method = "ML",
+  na.action = na.fail)
+
+summary(best_model_no_offset)
+
+#Parametric coefficients:
+#                Estimate Std. Error t value Pr(>|t|)    
+#(Intercept)    2.987e+00  4.402e-01   6.786 1.51e-11 ***
+#iucn_statusCR -6.688e-01  4.354e-01  -1.536 0.124659    
+#iucn_statusDD -1.951e+00  4.254e-01  -4.587 4.77e-06 ***
+#iucn_statusEN -8.824e-02  3.002e-01  -0.294 0.768818    
+#iucn_statusLC  1.053e+00  4.350e-01   2.422 0.015539 *  
+#iucn_statusNT -1.010e-01  2.185e-01  -0.462 0.643919    
+#iucn_statusVU -8.254e-02  1.985e-01  -0.416 0.677643    
+#member1        1.394e+00  4.004e-01   3.481 0.000511 ***
+#prod_total    -2.325e-05  4.592e-06  -5.062 4.53e-07 ***
+#reservations   1.268e-01  1.557e-02   8.143 6.70e-16 ***
+#total_exp      1.212e-04  1.230e-05   9.854  < 2e-16 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#Approximate significance of smooth terms:
+#                        edf Ref.df      F  p-value    
+#s(year_entry):listed0 3.349  4.190  6.707 1.79e-05 ***
+#s(year_entry):listed1 3.093  3.644 10.738  < 2e-16 ***
+#s(year)               3.398  4.309 12.296  < 2e-16 ***
+#---
+#Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+
+#R-sq.(adj) =  -0.85   Deviance explained = 16.4%
+#-ML =  10492  Scale est. = 7.7019    n = 2027
+
+draw(best_model_no_offset, residuals = TRUE)
+model_summary_b <- summary(best_model_no_offset)
+
+plot(best_model_no_offset, pages = 1, ncol = 2, all.terms = TRUE)
+
+#Diagnostics on best model
+model_summary_a <- summary(best_model_a)
+
+#parametrics table
+p_table <- as.data.frame(model_summary_a$p.table) |>
+  rownames_to_column(var = "term")
+
+p_table_b <- as.data.frame(model_summary_b$p.table) |>
+  rownames_to_column(var = "term")
+
+#write.csv(p_table,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_parametric_summary_offset_artis_v2.csv"),
+#          row.names = FALSE)
+
+#write.csv(p_table_b,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_parametric_summary_b_artis_v2.csv"),
+#          row.names = FALSE)
+
+#smooths table
+s_table_a <- as.data.frame(model_summary_a$s.table) |>
+  rownames_to_column(var = "term")
+
+s_table_b <- as.data.frame(model_summary_b$s.table) |>
+  rownames_to_column(var = "term")
+
+#write.csv(s_table_a,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_smooths_a_summary_artis_v2.csv"),
+#          row.names = FALSE)
+
+#write.csv(s_table_b,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_smooths_b_summary_artis_v2.csv"),
+#          row.names = FALSE)
+
+
+# Extract other useful stats
+gof_stats <- data.frame(
+  statistic = c("Deviance_explained", "R_sq_adjusted", "Scale_est", "n"),
+  value = c(model_summary_a$dev.expl, model_summary_a$r.sq, model_summary_a$scale, model_summary_a$n)
+)
+
+#write.csv(gof_stats,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_gof_summary_a_artis_v2.csv"),
+#          row.names = FALSE)
+
+gof_stats_b <- data.frame(
+  statistic = c("Deviance_explained", "R_sq_adjusted", "Scale_est", "n"),
+  value = c(model_summary_b$dev.expl, model_summary_b$r.sq, model_summary_b$scale, model_summary_b$n)
+)
+
+#write.csv(gof_stats_b,
+#          here("output", "03_tables/artis_v2",
+#               "sup_table1_gof_summary_b_artis_v2.csv"),
+#          row.names = FALSE)
+
+#Predicted values with confidence intervals
+pred_df <- gam_df_CITES2 |>
+  mutate(
+    predicted = predict(best_model_a, newdata = gam_df_CITES2, type = "response"),
+    se_fit = predict(best_model_a, newdata = gam_df_CITES2, se.fit = TRUE)$se.fit,
+    lower_ci = predicted - 1.96 * se_fit,
+    upper_ci = predicted + 1.96 * se_fit,
+    residuals = residuals(best_model_a, type = "deviance")
+  )
+
+#write_rds(pred_df, here("output", "artis_v2", "pred_a_df_trade_v2.rds"))
+
+#Predicted values with confidence intervals
+pred_df_b <- gam_df_CITES2 |>
+  mutate(
+    predicted = predict(best_model_no_offset, newdata = gam_df_CITES2, type = "response"),
+    se_fit = predict(best_model_no_offset, newdata = gam_df_CITES2, se.fit = TRUE)$se.fit,
+    lower_ci = predicted - 1.96 * se_fit,
+    upper_ci = predicted + 1.96 * se_fit,
+    residuals = residuals(best_model_no_offset, type = "deviance")
+  )
+
+#write_rds(pred_df_b, here("output", "artis_v2", "pred_b_df_trade_v2.rds"))
+
+(smooth <- smooth_estimates(best_model_a))
+
+#write_rds(smooth, here("output/artis_v2", "smooths_a_trade_v2.rds"))
+
+(smooth_b <- smooth_estimates(best_model_no_offset))
+
+#write_rds(smooth_b, here("output/artis_v2", "smooths_b_trade_v2.rds"))
+
+```
+
+
+```{r, significance of residuals}
+# % change over time
+gam_df_year_10 <- gam_df_CITES2 |>
+  mutate(year_entry = -10)
+
+gam_df_year_5 <- gam_df_CITES2 |>
+  mutate(year_entry = -5)
+
+gam_df_year0 <- gam_df_CITES2 |>
+  mutate(year_entry = 0)
+
+gam_df_year1 <- gam_df_CITES2 |>
+  mutate(year_entry = 1)
+
+gam_df_year5 <- gam_df_CITES2 |>
+  mutate(year_entry = 5)
+
+gam_df_year10 <- gam_df_CITES2 |>
+  mutate(year_entry = 10)
+
+gam_df_year15 <- gam_df_CITES2 |>
+  mutate(year_entry = 15)
+
+gam_df_year20 <- gam_df_CITES2 |>
+  mutate(year_entry = 20)
+
+pred_year_10 <- predict(best_model_a,
+                        newdata = gam_df_year_10,
+                        se.fit = TRUE, type = "response")
+pred_year_5 <- predict(best_model_a,
+                       newdata = gam_df_year_5,
+                       se.fit = TRUE, type = "response")
+pred_year0 <- predict(best_model_a,
+                      newdata = gam_df_year0, se.fit = TRUE, type = "response")
+pred_year1 <- predict(best_model_a,
+                      newdata = gam_df_year1, se.fit = TRUE, type = "response")
+pred_year5 <- predict(best_model_a,
+                      newdata = gam_df_year5, se.fit = TRUE, type = "response")
+pred_year10 <- predict(best_model_a,
+                       newdata = gam_df_year10,
+                       se.fit = TRUE, type = "response")
+pred_year15 <- predict(best_model_a,
+                       newdata = gam_df_year15,
+                       se.fit = TRUE, type = "response")
+pred_year20 <- predict(best_model_a,
+                       newdata = gam_df_year20,
+                       se.fit = TRUE, type = "response")
+
+#draw(best_model, residuals = TRUE)
+
+#proportional change
+prop_change <- data.frame(
+  year = c(-10, -5, 1, 5, 10, 15, 20),
+  prop_change = c(mean((pred_year_10$fit - pred_year0$fit) /
+                         pred_year0$fit * 100),
+                  mean((pred_year_5$fit - pred_year0$fit) /
+                         pred_year0$fit * 100),
+                  mean((pred_year1$fit - pred_year0$fit) /
+                         pred_year0$fit * 100),
+                  mean((pred_year5$fit - pred_year1$fit) /
+                         pred_year1$fit * 100),
+                  mean((pred_year10$fit - pred_year1$fit) /
+                         pred_year1$fit * 100),
+                  mean((pred_year15$fit - pred_year1$fit) /
+                         pred_year1$fit * 100),
+                  mean((pred_year20$fit - pred_year1$fit) /
+                         pred_year1$fit * 100)))
+
+#year prop_change
+#  year prop_change
+#1  -10   239.46909
+#2   -5    79.00840
+#3    1   -12.63101
+#4    5   -54.98591
+#5   10   -89.07813
+#6   15    25.45575
+#7   20    -8.44138
+
+# Year 1
+change_year_10 <- (pred_year_10$fit - pred_year0$fit) / pred_year0$fit * 100
+sd(change_year_10)
+# 25.50556
+
+change_year_5 <- (pred_year_5$fit - pred_year0$fit) / pred_year0$fit * 100
+sd(change_year_5)
+#11.78833
+
+change_year1 <- (pred_year1$fit - pred_year0$fit) / pred_year0$fit * 100
+summary(change_year1)
+sd(change_year1)
+#3.564752
+hist(change_year1, breaks = 50)
+
+# Year 5
+change_year5 <- (pred_year5$fit - pred_year1$fit) / pred_year1$fit * 100
+summary(change_year5)
+sd(change_year5)
+#4.767588
+
+# Year 10
+change_year10 <- (pred_year10$fit - pred_year1$fit) / pred_year1$fit * 100
+summary(change_year10)
+sd(change_year10)
+#11.59648
+hist(change_year10, breaks = 50)
+
+change_year15 <- (pred_year15$fit - pred_year1$fit) / pred_year1$fit * 100
+sd(change_year15)
+#216.3288
+
+## predicted values, SE, and residuals
+pred_df <- gam_df_CITES2 |>
+  mutate(#predicted on response scale (log link)
+         predicted = as.numeric(predict(best_model_a,
+                             newdata = gam_df_CITES2, type = "response")),
+         link_pred = as.numeric(predict(best_model_a,
+                             newdata = gam_df_CITES2, type = "link")),
+         se_fit = as.numeric(predict(best_model_a,
+                          newdata = gam_df_CITES2, se.fit = TRUE)$se.fit, year),
+         #raw residuals (observed - predicted)
+         residual_response = annual_sp - predicted,
+         residuals = as.numeric(residuals(best_model_a, type = "deviance")),
+         #95% confidence intervals
+         lower_ci = link_pred - 1.96 * se_fit,
+         upper_ci = link_pred + 1.96 * se_fit,
+         #flag significant residuals
+         sig_resid = case_when(annual_sp > upper_ci ~ "High",
+                               annual_sp < lower_ci ~ "Low",
+                               TRUE ~ "Within"),
+         #z score for reference
+         z_resid = residual_response / se_fit) |>
+  group_by(sciname, source_country_iso3c, listed) |>
+  mutate(
+    n_obs = n(),
+    n_high = sum(sig_resid == "High"),
+    n_low = sum(sig_resid == "Low"),
+    prop_high = n_high / n_obs,
+    prop_low = n_low / n_obs
+  ) |>
+  ungroup()
+
+#save residuals
+write_rds(pred_df,
+          here("output/artis_v2", "pred_df_trade2.rds"))
+
+pred_df <- read_rds(here("output/artis_v2", "pred_df_trade2.rds")) |>
+  mutate(sig_resid = case_when(year_entry > 0 &
+                                 listed == 0 ~ "Active reservation",
+                               TRUE ~ sig_resid))
+
+## how many species were only traded before, or after listing
+names(pred_df)
+pred_df |> group_by(sciname, listed) |>
+  summarise(n_obs = n()) |>
+  group_by(sciname) |>
+  filter(n() == 1) |>
+  arrange(desc(listed))
+
+pred_df |> filter(sciname == "mobula", listed == 1) |>
+  distinct(year_entry, source_country_iso3c)
+
+pred_df |> group_by(source_country_iso3c, listed) |>
+  summarise(n_obs = n()) |>
+  group_by(source_country_iso3c) |>
+  filter(n() == 1) |> arrange(desc(listed))
+
+#plot: highlight significant species residuals
+sci_residuals <- ggplot(pred_df,
+                        aes(x = year_entry, y = residual_response,
+                            color = sig_resid)) +
+  geom_point(alpha = 0.6) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  facet_wrap(~ sciname, scales = "free_y") +
+  scale_color_manual(values = c("High" = "red", "Low" = "dark green",
+                                "Within" = "grey",
+                                "Active reservation" = "blue")) +
+  theme_bw() +
+  labs(y = "Residual (Observed - Predicted)", x = "Year",
+       title = "Significantly high and low residuals by species")
+
+ggsave(here("output", "02_sup_figures/ARTIS_V2", "significant_residuals_by_species.pdf"),
+       plot = sci_residuals,
+       width = 10, height = 8)
+
+#plot: highlight significant country residuals
+iso_residuals <- ggplot(pred_df |>
+                          mutate(source_country =
+                                   countrycode(source_country_iso3c,
+                                               "iso3c", "country.name")),
+                        aes(x = year_entry, y = residual_response,
+                            color = sig_resid)) +
+  geom_point(alpha = 0.6) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  facet_wrap(~ source_country, scales = "free_y") +
+  scale_color_manual(values = c("High" = "red", "Low" = "dark green",
+                                "Within" = "grey",
+                                "Active reservation" = "blue")) +
+  theme_bw() +
+  labs(y = "Residual (Observed - Predicted)", x = "Year",
+       title = "Significantly high and low residuals by species")
+
+ggsave(here("output", "02_sup_figures/ARTIS_V2", "significant_residuals_by_country.pdf"),
+       plot = iso_residuals,
+       width = 13, height = 8)
+
+```
+
+```{r, lag}
+
+gam_df_CITES2_lag1 <- gam_df_CITES2 |>
+  mutate(listed_lag = as.factor(case_when(year_entry > 1 & listed == 1 ~ 1,
+                                TRUE ~ 0)),
+         listed_lag2 = as.factor(case_when(year_entry > 2 & listed == 1 ~ 1,
+                                TRUE ~ 0)),
+         listed_lag3 = as.factor(case_when(year_entry > 3 & listed == 1 ~ 1,
+                                TRUE ~ 0)))
+class(gam_df_CITES2_lag1$listed_lag)
+
+gam_df_CITES2_lag1 |>
+  filter(year_entry >= 1) |> select(listed, listed_lag, listed_lag2, year_entry)
+
+best_model_a
+best_model_lag1 <- gam(
+  annual_sp ~ iucn_status + member + prod_total + reservations +
+    s(year_entry, by = listed_lag) + s(year) + offset(log(total_exp)) +
+    1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2_lag1,
+  method = "ML",
+  na.action = na.fail
+)
+
+best_model_lag2 <- gam(
+ annual_sp ~ iucn_status + member + prod_total + reservations +
+    s(year_entry, by = listed_lag2) + s(year) + offset(log(total_exp)) +
+    1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2_lag1,
+  method = "ML",
+  na.action = na.fail
+)
+best_model_lag3 <- gam(
+  annual_sp ~ iucn_status + member + prod_total + reservations +
+    s(year_entry, by = listed_lag3) + s(year) + offset(log(total_exp)) +
+    1,
+  family = Gamma(link = "log"),
+  data = gam_df_CITES2_lag1,
+  method = "ML",
+  na.action = na.fail
+)
+summary(best_model_lag1)
+draw(best_model_lag1, residuals = TRUE)
+draw(best_model_lag2, residuals = TRUE)
+draw(best_model_lag3, residuals = TRUE)
+AIC(best_model_a, best_model_lag1, best_model_lag2, best_model_lag3)
+ #                 df        AIC
+#best_model_a    29.95824 20872.51
+#best_model_lag1 29.88689 20868.00
+#best_model_lag2 29.46108 20869.14
+#best_model_lag3 28.96436 20868.11
+```
